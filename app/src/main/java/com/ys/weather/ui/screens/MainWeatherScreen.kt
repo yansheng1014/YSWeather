@@ -222,9 +222,7 @@ fun MainWeatherScreen(
                             transformation = SurfaceTransformation(transformationSpec),
                             colors = CardDefaults.cardColors(
                                 containerColor = atmosphere.cardContainer,
-                                contentColor = atmosphere.onSurface,
-                                disabledContainerColor = atmosphere.cardContainer,
-                                disabledContentColor = atmosphere.onSurface
+                                contentColor = atmosphere.onSurface
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
@@ -268,9 +266,7 @@ fun MainWeatherScreen(
                             transformation = SurfaceTransformation(transformationSpec),
                             colors = CardDefaults.cardColors(
                                 containerColor = if (index == 0) atmosphere.cardContainerElevated else atmosphere.cardContainer,
-                                contentColor = atmosphere.onSurface,
-                                disabledContainerColor = if (index == 0) atmosphere.cardContainerElevated else atmosphere.cardContainer,
-                                disabledContentColor = atmosphere.onSurface
+                                contentColor = atmosphere.onSurface
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         ) {
@@ -353,9 +349,7 @@ fun MainWeatherScreen(
                         transformation = SurfaceTransformation(transformationSpec),
                         colors = CardDefaults.cardColors(
                             containerColor = Color(0x5E381D2E),
-                            contentColor = atmosphere.onSurface,
-                            disabledContainerColor = Color(0x5E381D2E),
-                            disabledContentColor = atmosphere.onSurface
+                            contentColor = atmosphere.onSurface
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
                     ) {
@@ -1168,9 +1162,7 @@ private fun BarometerAltitudeCard(
         transformation = transformation,
         colors = CardDefaults.cardColors(
             containerColor = atmosphere.cardContainer,
-            contentColor = atmosphere.onSurface,
-            disabledContainerColor = atmosphere.cardContainer,
-            disabledContentColor = atmosphere.onSurface
+            contentColor = atmosphere.onSurface
         ),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
