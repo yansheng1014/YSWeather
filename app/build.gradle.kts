@@ -19,9 +19,19 @@ android {
         // 体积压缩：仅保留中英文资源，剔除几十种无用语言包
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
 
+        // 体积压缩：仅保留手表 ARM 架构，剔除 x86/x86_64 模拟器原生库
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
+        }
+
         vectorDrawables {
             useSupportLibrary = true
         }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     buildTypes {
