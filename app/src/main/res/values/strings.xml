@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">云晴天气</string>
+    <string name="tile_label">实时天气与晚霞</string>
+    <string name="comp_weather_label">实时温度</string>
+    <string name="comp_glow_label">晚霞概率</string>
+    <string name="comp_moon_label">实时月相</string>
+    <string name="comp_altitude_label">气压海拔</string>
+</resources>

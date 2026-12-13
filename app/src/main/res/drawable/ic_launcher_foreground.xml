@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 柔和发光太阳外晕 -->
+    <path
+        android:fillAlpha="0.26"
+        android:fillColor="#FFCA7A"
+        android:pathData="M62,43m-21,0a21,21 0,1 1,42 0a21,21 0,1 1,-42 0" />
+    <!-- 渐变金色太阳 -->
+    <path android:pathData="M62,43m-14,0a14,14 0,1 1,28 0a14,14 0,1 1,-28 0">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="74"
+                android:endY="56"
+                android:startX="50"
+                android:startY="30"
+                android:type="linear">
+                <item android:color="#FFE680" android:offset="0.0" />
+                <item android:color="#FF9B4A" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <!-- 精致立体云朵（参考 Google/Apple 柔光质感） -->
+    <path android:pathData="M36,72h32c6.63,0 12,-5.37 12,-12 0,-6.18 -4.67,-11.27 -10.68,-11.93C67.45,41.68 61.55,37 54.5,37c-7.82,0 -14.27,5.76 -15.34,13.28C33.36,51.14 29,56.11 29,62.1c0,5.47 3.13,9.9 7,9.9z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="72"
+                android:startX="54"
+                android:startY="37"
+                android:type="linear">
+                <item android:color="#FFFFFF" android:offset="0.0" />
+                <item android:color="#DCE8F8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>
