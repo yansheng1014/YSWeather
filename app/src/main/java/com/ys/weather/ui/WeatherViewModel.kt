@@ -14,6 +14,7 @@ import com.ys.weather.model.CityLocation
 import com.ys.weather.model.PressureSample
 import com.ys.weather.model.SmartWeatherAlert
 import com.ys.weather.model.WeatherSnapshot
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,7 +30,7 @@ import kotlinx.coroutines.launch
 data class WeatherUiState(
     val snapshot: WeatherSnapshot? = null,
     val selectedCity: CityLocation = CityCatalog.defaultCity,
-    val savedCities: List<CityLocation> = listOf(CityCatalog.defaultCity),
+    val savedCities: List<CityLocation> = emptyList(),
     val astronomy: AstronomyInfo = AstronomyEngine.compute(
         CityCatalog.defaultCity.latitude,
         CityCatalog.defaultCity.longitude
@@ -50,6 +51,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     private val _baseState = MutableStateFlow(WeatherUiState())
     private val _pressureHistory = MutableStateFlow<List<PressureSample>>(emptyList())
+    private val cacheReady = CompletableDeferred<Unit>()
     private var searchJob: Job? = null
 
     // 仅在前台活跃态监听 Watch7 硬件气压计，熄屏或切后台 3 秒后自动注销
@@ -92,42 +94,64 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            val city = repository.cache.getSelectedCity()
-            val cached = repository.loadOffline(city.id)
-            _baseState.update {
-                it.copy(
-                    selectedCity = city,
-                    snapshot = cached,
-                    astronomy = AstronomyEngine.compute(city.latitude, city.longitude),
-                    isOffline = cached != null
-                )
+            val persistedCity = repository.cache.getPersistedSelectedCity()
+            if (persistedCity != null) {
+                val cached = repository.loadOffline(persistedCity.id)
+                _baseState.update {
+                    it.copy(
+                        selectedCity = persistedCity,
+                        snapshot = cached,
+                        astronomy = AstronomyEngine.compute(persistedCity.latitude, persistedCity.longitude),
+                        isOffline = cached != null
+                    )
+                }
+                cacheReady.complete(Unit)
+                refreshCurrent()
+            } else {
+                // 全新安装从未选过城市：若有定位权限则直接定位真实所在城市，不再强行进入杭州
+                cacheReady.complete(Unit)
+                if (repository.locationProvider.hasLocationPermission()) {
+                    locateAndRefresh(forceFresh = true)
+                } else {
+                    refreshCurrent()
+                }
             }
-            refreshCurrent()
         }
     }
 
     fun refreshIfStale(maxAgeMillis: Long = 10 * 60_000L) {
-        val lastUpdated = _baseState.value.snapshot?.updatedAtMillis ?: 0L
-        if (!_baseState.value.isRefreshing && System.currentTimeMillis() - lastUpdated >= maxAgeMillis) {
-            refreshCurrent()
+        viewModelScope.launch {
+            cacheReady.await()
+            val lastUpdated = _baseState.value.snapshot?.updatedAtMillis ?: 0L
+            if (!_baseState.value.isRefreshing && System.currentTimeMillis() - lastUpdated >= maxAgeMillis) {
+                refreshCurrent()
+            }
         }
     }
 
     fun refreshCurrent() {
         viewModelScope.launch {
+            cacheReady.await()
+            val targetCity = _baseState.value.selectedCity
             _baseState.update { it.copy(isRefreshing = true) }
-            val result = repository.refresh(_baseState.value.selectedCity)
+            val result = repository.refresh(targetCity)
             result.onSuccess { fresh ->
-                _baseState.update {
-                    it.copy(
-                        snapshot = fresh,
-                        selectedCity = fresh.city,
-                        astronomy = AstronomyEngine.compute(fresh.city.latitude, fresh.city.longitude),
-                        isRefreshing = false,
-                        isOffline = false
-                    )
+                // 防止异步返回时用户已切换到其他城市
+                if (_baseState.value.selectedCity.id == fresh.city.id) {
+                    _baseState.update {
+                        it.copy(
+                            snapshot = fresh,
+                            selectedCity = fresh.city,
+                            astronomy = AstronomyEngine.compute(fresh.city.latitude, fresh.city.longitude),
+                            isRefreshing = false,
+                            isOffline = false
+                        )
+                    }
+                } else {
+                    _baseState.update { it.copy(isRefreshing = false) }
                 }
             }.onFailure {
+                // 无网或刷新失败时，严守当前选中城市与本地缓存，绝不回退默认城市
                 _baseState.update { it.copy(isRefreshing = false, isOffline = true) }
             }
         }
@@ -135,6 +159,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     fun locateAndRefresh(forceFresh: Boolean = true) {
         viewModelScope.launch {
+            cacheReady.await()
             _baseState.update { it.copy(isRefreshing = true, isLocating = true) }
             val result = repository.locateAndRefresh(forceFresh = forceFresh)
             result.onSuccess { fresh ->
@@ -156,6 +181,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectCity(city: CityLocation) {
         viewModelScope.launch {
+            cacheReady.await()
             val cached = repository.switchCity(city)
             _baseState.update {
                 it.copy(

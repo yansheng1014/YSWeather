@@ -52,6 +52,16 @@ class WeatherCacheStore(private val context: Context) {
 
     suspend fun getSelectedCity(): CityLocation = selectedCityFlow.first()
 
+    /**
+     * 读取已持久化的选中城市；仅在全新安装从未保存过城市时返回 null。
+     */
+    suspend fun getPersistedSelectedCity(): CityLocation? {
+        val prefs = context.weatherDataStore.data.first()
+        return prefs[keySelectedCity]?.let { raw ->
+            runCatching { json.decodeFromString<CityLocation>(raw) }.getOrNull()
+        }
+    }
+
     suspend fun getCachedSnapshot(cityId: String? = null): WeatherSnapshot? {
         val prefs = context.weatherDataStore.data.first()
         if (cityId != null) {
@@ -60,17 +70,30 @@ class WeatherCacheStore(private val context: Context) {
                 return runCatching { json.decodeFromString<WeatherSnapshot>(perCity) }.getOrNull()
             }
         }
-        return prefs[keyLastSnapshot]?.let {
+        val last = prefs[keyLastSnapshot]?.let {
             runCatching { json.decodeFromString<WeatherSnapshot>(it) }.getOrNull()
         }
+        // 若指定了 cityId，绝不误用其他城市（如默认杭州）的快照覆盖当前城市
+        if (cityId != null && last != null && last.city.id != cityId) {
+            return null
+        }
+        return last
     }
 
     suspend fun saveSnapshot(snapshot: WeatherSnapshot) {
         val encoded = json.encodeToString(snapshot.copy(isFromCache = false))
         context.weatherDataStore.edit { prefs ->
-            prefs[keyLastSnapshot] = encoded
             prefs[stringPreferencesKey("snap_${snapshot.city.id}")] = encoded
-            prefs[keySelectedCity] = json.encodeToString(snapshot.city)
+            val currentSelected = prefs[keySelectedCity]?.let { raw ->
+                runCatching { json.decodeFromString<CityLocation>(raw) }.getOrNull()
+            }
+            // 仅当该快照属于当前选中城市（或尚未保存选中城市）时更新 lastSnapshot，绝不反向覆盖用户已选城市
+            if (currentSelected == null || currentSelected.id == snapshot.city.id) {
+                prefs[keyLastSnapshot] = encoded
+                if (currentSelected == null) {
+                    prefs[keySelectedCity] = json.encodeToString(snapshot.city)
+                }
+            }
         }
     }
 
