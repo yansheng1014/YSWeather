@@ -21,6 +21,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
@@ -99,7 +100,143 @@ class OpenMeteoClient {
     }
 
     /**
-     * 免 Key 国内 IP 定位兜底（无 GMS 时 GPS 不可用可秒级定位）
+     * 免 Key 精准逆地理编码（将 GPS 经纬度解析为真实中文城市/区县名，绝不错误映射到大城市）
+     */
+    suspend fun reverseGeocode(lat: Double, lon: Double): Pair<String, String>? = withContext(Dispatchers.IO) {
+        // 1. 主通道：BigDataCloud 免 Key 逆地理编码（国内直连快、中文地名完整）
+        runCatching {
+            val url = "https://api.bigdatacloud.net/data/reverse-geocode-client" +
+                "?latitude=$lat&longitude=$lon&localityLanguage=zh"
+            val req = Request.Builder().url(url).build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string() ?: return@runCatching null
+                val obj = json.parseToJsonElement(body).jsonObject
+                val city = obj["city"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val locality = obj["locality"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val province = obj["principalSubdivision"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val rawName = when {
+                    city.isNotBlank() -> city
+                    locality.isNotBlank() -> locality
+                    province.isNotBlank() -> province
+                    else -> return@runCatching null
+                }
+                val cleanName = rawName.removeSuffix("市").removeSuffix("地区")
+                val adminParts = listOf(
+                    province.removeSuffix("省").removeSuffix("市").removeSuffix("自治区"),
+                    locality.takeIf { it.isNotBlank() && it != rawName && it != cleanName }
+                ).filterNotNull().filter { it.isNotBlank() }.distinct()
+                cleanName to adminParts.joinToString(" · ")
+            }
+        }.getOrNull()?.let { return@withContext it }
+
+        // 2. 备用通道：OpenStreetMap Nominatim 中文逆地理编码
+        runCatching {
+            val url = "https://nominatim.openstreetmap.org/reverse?format=json&lat=$lat&lon=$lon&zoom=10&accept-language=zh-CN"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "YSWeather-WearOS/1.0")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val body = resp.body?.string() ?: return@runCatching null
+                val addr = json.parseToJsonElement(body).jsonObject["address"]?.jsonObject
+                    ?: return@runCatching null
+                val rawName = listOf("city", "county", "town", "municipality", "state_district", "village")
+                    .firstNotNullOfOrNull { k -> addr[k]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() } }
+                    ?: return@runCatching null
+                val state = addr["state"]?.jsonPrimitive?.content?.trim().orEmpty()
+                val cleanName = rawName.removeSuffix("市")
+                cleanName to state.removeSuffix("省").removeSuffix("市")
+            }
+        }.getOrNull()
+    }
+
+    /**
+     * 免 Key 真实全球/全国城市与区县搜索（Open-Meteo Geocoding + Nominatim 兜底）
+     */
+    suspend fun searchCities(query: String): List<CityLocation> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return@withContext emptyList()
+        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+
+        val primary = runCatching {
+            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=10&language=zh&format=json"
+            val req = Request.Builder().url(url).build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val body = resp.body?.string() ?: return@runCatching emptyList()
+                val results = json.parseToJsonElement(body).jsonObject["results"]?.jsonArray
+                    ?: return@runCatching emptyList()
+                results.mapNotNull { elem ->
+                    val o = elem.jsonObject
+                    val name = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val lat = o["latitude"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                    val lon = o["longitude"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                    val id = o["id"]?.jsonPrimitive?.content ?: "${lat}_${lon}"
+                    val admin1 = o["admin1"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val admin2 = o["admin2"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val country = o["country"]?.jsonPrimitive?.content?.trim().orEmpty()
+                    val admin = listOf(admin1, admin2, country)
+                        .filter { it.isNotBlank() && it != name }
+                        .distinct()
+                        .take(2)
+                        .joinToString(" · ")
+                    CityLocation(
+                        id = "geo_$id",
+                        name = name.removeSuffix("市"),
+                        admin = admin,
+                        latitude = lat,
+                        longitude = lon,
+                        isCurrentGps = false
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+
+        if (primary.isNotEmpty()) return@withContext primary
+
+        // Open-Meteo 未命中细分县区时，回退 Nominatim 搜索
+        runCatching {
+            val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=6&accept-language=zh-CN&addressdetails=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "YSWeather-WearOS/1.0")
+                .build()
+            http.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching emptyList()
+                val body = resp.body?.string() ?: return@runCatching emptyList()
+                val arr = json.parseToJsonElement(body).jsonArray
+                arr.mapNotNull { elem ->
+                    val o = elem.jsonObject
+                    val lat = o["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                    val lon = o["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                    val name = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                        ?: o["display_name"]?.jsonPrimitive?.content?.substringBefore(",")?.trim()
+                        ?: return@mapNotNull null
+                    val addr = o["address"]?.jsonObject
+                    val state = addr?.get("state")?.jsonPrimitive?.content?.trim().orEmpty()
+                    val city = addr?.get("city")?.jsonPrimitive?.content?.trim().orEmpty()
+                    val admin = listOf(state, city)
+                        .filter { it.isNotBlank() && it != name }
+                        .distinct()
+                        .joinToString(" · ")
+                    CityLocation(
+                        id = "nom_${(lat * 1000).toInt()}_${(lon * 1000).toInt()}",
+                        name = name.removeSuffix("市"),
+                        admin = admin,
+                        latitude = lat,
+                        longitude = lon,
+                        isCurrentGps = false
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * 免 Key 国内 IP 定位兜底（无 GMS 且 GPS 无信号时启用）
      */
     suspend fun fetchIpCity(): CityLocation? = withContext(Dispatchers.IO) {
         runCatching {

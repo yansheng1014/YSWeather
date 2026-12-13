@@ -41,11 +41,7 @@ class WeatherCacheStore(private val context: Context) {
     val savedCitiesFlow: Flow<List<CityLocation>> = context.weatherDataStore.data.map { prefs ->
         prefs[keySavedCities]?.let { raw ->
             runCatching { json.decodeFromString<List<CityLocation>>(raw) }.getOrNull()
-        }?.takeIf { it.isNotEmpty() } ?: listOf(
-            CityCatalog.defaultCity,
-            CityCatalog.presets.first { it.id == "shanghai" },
-            CityCatalog.presets.first { it.id == "beijing" }
-        )
+        }?.takeIf { it.isNotEmpty() } ?: listOf(CityCatalog.defaultCity)
     }
 
     val snapshotFlow: Flow<WeatherSnapshot?> = context.weatherDataStore.data.map { prefs ->
@@ -85,7 +81,7 @@ class WeatherCacheStore(private val context: Context) {
                 runCatching { json.decodeFromString<List<CityLocation>>(it) }.getOrNull()
             }.orEmpty()
             if (existing.none { it.id == city.id }) {
-                val updated = (listOf(city) + existing).take(8)
+                val updated = (listOf(city) + existing).take(10)
                 prefs[keySavedCities] = json.encodeToString(updated)
             }
         }
@@ -96,9 +92,27 @@ class WeatherCacheStore(private val context: Context) {
             val existing = prefs[keySavedCities]?.let {
                 runCatching { json.decodeFromString<List<CityLocation>>(it) }.getOrNull()
             }.orEmpty().filterNot { it.id == city.id || (city.isCurrentGps && it.isCurrentGps) }
-            val updated = (listOf(city) + existing).take(8)
+            val updated = (listOf(city) + existing).take(10)
             prefs[keySavedCities] = json.encodeToString(updated)
             prefs[keySelectedCity] = json.encodeToString(city)
+        }
+    }
+
+    suspend fun removeCity(cityId: String) {
+        context.weatherDataStore.edit { prefs ->
+            val existing = prefs[keySavedCities]?.let {
+                runCatching { json.decodeFromString<List<CityLocation>>(it) }.getOrNull()
+            }.orEmpty()
+            val updated = existing.filterNot { it.id == cityId }
+            if (updated.isNotEmpty()) {
+                prefs[keySavedCities] = json.encodeToString(updated)
+                val current = prefs[keySelectedCity]?.let {
+                    runCatching { json.decodeFromString<CityLocation>(it) }.getOrNull()
+                }
+                if (current?.id == cityId) {
+                    prefs[keySelectedCity] = json.encodeToString(updated.first())
+                }
+            }
         }
     }
 
@@ -109,9 +123,6 @@ class WeatherCacheStore(private val context: Context) {
         }.orEmpty()
     }
 
-    /**
-     * 每 15 分钟最多落盘一次气压样本，避免高频写盘并精确支持 3 小时变天趋势
-     */
     suspend fun recordPressureSample(pressureHpa: Float, nowMillis: Long = System.currentTimeMillis()): List<PressureSample> {
         var result: List<PressureSample> = emptyList()
         context.weatherDataStore.edit { prefs ->

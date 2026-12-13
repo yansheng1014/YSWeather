@@ -95,6 +95,8 @@ dependencies {
 
     implementation(libs.androidx.wear.compose.material3)
     implementation(libs.androidx.wear.compose.foundation)
+    implementation(libs.androidx.wear.compose.navigation)
+    implementation(libs.androidx.wear.input)
 
     implementation(libs.androidx.wear.tiles)
     implementation(libs.androidx.wear.protolayout)

@@ -3,6 +3,7 @@ agp = "8.7.3"
 kotlin = "2.0.21"
 composeBom = "2025.05.00"
 wearCompose = "1.5.0"
+wearInput = "1.2.0"
 wearTiles = "1.4.1"
 protolayout = "1.2.1"
 watchfaceComplications = "1.2.1"
@@ -31,7 +32,9 @@ androidx-compose-foundation = { group = "androidx.compose.foundation", name = "f
 
 androidx-wear-compose-material3 = { group = "androidx.wear.compose", name = "compose-material3", version.ref = "wearCompose" }
 androidx-wear-compose-foundation = { group = "androidx.wear.compose", name = "compose-foundation", version.ref = "wearCompose" }
+androidx-wear-compose-navigation = { group = "androidx.wear.compose", name = "compose-navigation", version.ref = "wearCompose" }
 androidx-wear-compose-ui-tooling = { group = "androidx.wear.compose", name = "compose-ui-tooling", version.ref = "wearCompose" }
+androidx-wear-input = { group = "androidx.wear", name = "wear-input", version.ref = "wearInput" }
 
 androidx-wear-tiles = { group = "androidx.wear.tiles", name = "tiles", version.ref = "wearTiles" }
 androidx-wear-protolayout = { group = "androidx.wear.protolayout", name = "protolayout", version.ref = "protolayout" }

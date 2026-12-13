@@ -16,12 +16,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import com.ys.weather.model.WeatherCategory
+import com.ys.weather.ui.theme.LocalWeatherAtmosphere
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * 实时天气动态背景：
- * 随天气类型、昼夜、晚霞概率自动匹配天色渐变并渲染 60fps 轻量化粒子动效（兼顾 AMOLED 省电）
+ * 全屏通透气象动态天空背景：
+ * 与 LocalWeatherAtmosphere 动态色板联动，随昼夜与真实气象呈现柔和日光晕、飘云、微雨、飞雪、星空或晚霞余晖。
  */
 @Composable
 fun WeatherDynamicBackground(
@@ -31,6 +33,7 @@ fun WeatherDynamicBackground(
     animate: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val atmosphere = LocalWeatherAtmosphere.current
     val phase: Float
     val fastPhase: Float
     if (animate) {
@@ -39,7 +42,7 @@ fun WeatherDynamicBackground(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 8000, easing = LinearEasing),
+                animation = tween(durationMillis = 10000, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "bg_phase"
@@ -48,7 +51,7 @@ fun WeatherDynamicBackground(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1600, easing = LinearEasing),
+                animation = tween(durationMillis = 1500, easing = LinearEasing),
                 repeatMode = RepeatMode.Restart
             ),
             label = "bg_fast"
@@ -60,162 +63,163 @@ fun WeatherDynamicBackground(
         fastPhase = 0.25f
     }
 
-    val colors = resolveSkyGradient(category, isDay, isSunsetGolden)
-
     Canvas(modifier = modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
 
         drawRect(
-            brush = Brush.verticalGradient(colors = colors),
+            brush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.0f to atmosphere.skyTop,
+                    0.55f to atmosphere.skyMid,
+                    1.0f to atmosphere.skyBottom
+                )
+            ),
             size = size
         )
 
         when {
             isSunsetGolden && category in listOf(WeatherCategory.CLEAR, WeatherCategory.PARTLY_CLOUDY) -> {
-                val shift = sin((phase * 2 * PI).toFloat()) * w * 0.06f
+                val shift = sin((phase * 2 * PI).toFloat()) * w * 0.08f
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x55FF9E64), Color(0x22E8627A), Color.Transparent),
-                        center = Offset(w * 0.5f + shift, h * 0.72f),
-                        radius = w * 0.65f
+                        colors = listOf(Color(0x70FFB870), Color(0x38FF7484), Color.Transparent),
+                        center = Offset(w * 0.5f + shift, h * 0.78f),
+                        radius = w * 0.75f
                     ),
-                    radius = w * 0.65f,
-                    center = Offset(w * 0.5f + shift, h * 0.72f)
+                    radius = w * 0.75f,
+                    center = Offset(w * 0.5f + shift, h * 0.78f)
                 )
             }
 
             category == WeatherCategory.CLEAR && isDay -> {
-                val breathe = 1f + 0.08f * sin((phase * 2 * PI).toFloat())
+                val breathe = 1f + 0.07f * sin((phase * 2 * PI).toFloat())
+                val sunCenter = Offset(w * 0.74f, h * 0.20f)
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x4DFFDB82), Color(0x18FFAA52), Color.Transparent),
-                        center = Offset(w * 0.5f, h * 0.24f),
-                        radius = w * 0.46f * breathe
+                        colors = listOf(Color(0x75FFF2A6), Color(0x30FFD26E), Color.Transparent),
+                        center = sunCenter,
+                        radius = w * 0.54f * breathe
                     ),
-                    radius = w * 0.46f * breathe,
-                    center = Offset(w * 0.5f, h * 0.24f)
+                    radius = w * 0.54f * breathe,
+                    center = sunCenter
                 )
+                // 柔和旋转光束
+                for (i in 0 until 6) {
+                    val angle = (phase * 2 * PI + i * PI / 3.0).toFloat()
+                    val end = Offset(
+                        sunCenter.x + cos(angle) * w * 0.42f,
+                        sunCenter.y + sin(angle) * w * 0.42f
+                    )
+                    drawLine(
+                        brush = Brush.linearGradient(
+                            colors = listOf(Color(0x28FFF4B8), Color.Transparent),
+                            start = sunCenter,
+                            end = end
+                        ),
+                        start = sunCenter,
+                        end = end,
+                        strokeWidth = w * 0.06f,
+                        cap = StrokeCap.Round
+                    )
+                }
             }
 
             (category == WeatherCategory.CLEAR || category == WeatherCategory.PARTLY_CLOUDY) && !isDay -> {
-                // 静谧闪烁星空
                 val stars = listOf(
-                    Triple(0.22f, 0.24f, 0.0f),
-                    Triple(0.76f, 0.20f, 0.25f),
-                    Triple(0.32f, 0.40f, 0.50f),
-                    Triple(0.82f, 0.38f, 0.72f),
-                    Triple(0.18f, 0.56f, 0.15f),
-                    Triple(0.68f, 0.30f, 0.88f),
-                    Triple(0.48f, 0.16f, 0.40f),
-                    Triple(0.84f, 0.58f, 0.60f)
+                    Triple(0.20f, 0.22f, 0.00f),
+                    Triple(0.76f, 0.18f, 0.22f),
+                    Triple(0.32f, 0.36f, 0.48f),
+                    Triple(0.84f, 0.34f, 0.70f),
+                    Triple(0.16f, 0.52f, 0.14f),
+                    Triple(0.68f, 0.28f, 0.85f),
+                    Triple(0.48f, 0.14f, 0.38f),
+                    Triple(0.82f, 0.56f, 0.62f),
+                    Triple(0.26f, 0.68f, 0.52f),
+                    Triple(0.62f, 0.72f, 0.10f)
                 )
                 for ((sx, sy, offset) in stars) {
-                    val alpha = 0.22f + 0.68f * ((sin(((phase + offset) * 2 * PI).toFloat()) + 1f) * 0.5f)
+                    val alpha = 0.25f + 0.70f * ((sin(((phase + offset) * 2 * PI).toFloat()) + 1f) * 0.5f)
                     drawCircle(
-                        color = Color(0xFFEAF2FF).copy(alpha = alpha),
-                        radius = w * 0.009f,
+                        color = Color(0xFFF2F7FF).copy(alpha = alpha),
+                        radius = w * 0.0085f,
                         center = Offset(w * sx, h * sy)
                     )
                 }
             }
 
-            category in listOf(WeatherCategory.DRIZZLE, WeatherCategory.RAIN, WeatherCategory.HEAVY_RAIN, WeatherCategory.THUNDERSTORM) -> {
-                val count = if (category == WeatherCategory.HEAVY_RAIN || category == WeatherCategory.THUNDERSTORM) 18 else 11
+            category in listOf(
+                WeatherCategory.DRIZZLE,
+                WeatherCategory.RAIN,
+                WeatherCategory.HEAVY_RAIN,
+                WeatherCategory.THUNDERSTORM
+            ) -> {
+                // 柔和顶部云雾层次
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(Color(0x28B6D8FA), Color.Transparent),
+                        center = Offset(w * 0.5f, h * 0.12f),
+                        radius = w * 0.62f
+                    ),
+                    radius = w * 0.62f,
+                    center = Offset(w * 0.5f, h * 0.12f)
+                )
+                val count = if (category == WeatherCategory.HEAVY_RAIN || category == WeatherCategory.THUNDERSTORM) 22 else 14
                 for (i in 0 until count) {
                     val seedX = ((i * 73 + 17) % 100) / 100f
                     val p = (fastPhase + (i * 0.137f)) % 1f
-                    val x = w * seedX - p * w * 0.10f
-                    val y = -h * 0.1f + p * h * 1.2f
+                    val x = w * seedX - p * w * 0.11f
+                    val y = -h * 0.08f + p * h * 1.18f
                     drawLine(
-                        color = Color(0xFF9AD0FF).copy(alpha = 0.28f + (i % 3) * 0.10f),
+                        color = Color(0xFFC2E4FF).copy(alpha = 0.22f + (i % 3) * 0.10f),
                         start = Offset(x, y),
-                        end = Offset(x - w * 0.025f, y + h * 0.085f),
-                        strokeWidth = 2.2f,
+                        end = Offset(x - w * 0.022f, y + h * 0.075f),
+                        strokeWidth = 2.0f,
                         cap = StrokeCap.Round
                     )
                 }
-                if (category == WeatherCategory.THUNDERSTORM && fastPhase in 0.86f..0.92f) {
-                    drawRect(color = Color(0x28DCEBFF), size = size)
+                if (category == WeatherCategory.THUNDERSTORM && fastPhase in 0.87f..0.92f) {
+                    drawRect(color = Color(0x2CE0EEFF), size = size)
                 }
             }
 
             category == WeatherCategory.SNOW -> {
-                for (i in 0 until 16) {
+                for (i in 0 until 20) {
                     val seedX = ((i * 59 + 11) % 100) / 100f
-                    val p = (phase * 1.5f + i * 0.09f) % 1f
-                    val sway = sin(((p * 2 * PI) + i).toFloat()) * w * 0.04f
+                    val p = (phase * 1.6f + i * 0.09f) % 1f
+                    val sway = sin(((p * 2 * PI) + i).toFloat()) * w * 0.045f
                     val x = w * seedX + sway
                     val y = p * h
                     drawCircle(
-                        color = Color(0xFFFFFFFF).copy(alpha = 0.35f + (i % 4) * 0.12f),
-                        radius = w * (0.008f + (i % 3) * 0.004f),
+                        color = Color(0xFFFFFFFF).copy(alpha = 0.42f + (i % 4) * 0.12f),
+                        radius = w * (0.008f + (i % 3) * 0.0045f),
                         center = Offset(x, y)
                     )
                 }
             }
 
             else -> {
-                // 多云/雾：柔和飘移云带
-                val drift = sin((phase * 2 * PI).toFloat()) * w * 0.10f
+                // 多云 / 雾：柔光云霭缓慢漂移
+                val drift = sin((phase * 2 * PI).toFloat()) * w * 0.11f
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x26C8DCFA), Color.Transparent),
-                        center = Offset(w * 0.34f + drift, h * 0.30f),
-                        radius = w * 0.45f
+                        colors = listOf(Color(0x36DCEBFF), Color.Transparent),
+                        center = Offset(w * 0.30f + drift, h * 0.25f),
+                        radius = w * 0.50f
                     ),
-                    radius = w * 0.45f,
-                    center = Offset(w * 0.34f + drift, h * 0.30f)
+                    radius = w * 0.50f,
+                    center = Offset(w * 0.30f + drift, h * 0.25f)
                 )
                 drawCircle(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x20A2C0E8), Color.Transparent),
-                        center = Offset(w * 0.72f - drift, h * 0.56f),
-                        radius = w * 0.42f
+                        colors = listOf(Color(0x28C4DCF7), Color.Transparent),
+                        center = Offset(w * 0.74f - drift, h * 0.54f),
+                        radius = w * 0.46f
                     ),
-                    radius = w * 0.42f,
-                    center = Offset(w * 0.72f - drift, h * 0.56f)
+                    radius = w * 0.46f,
+                    center = Offset(w * 0.74f - drift, h * 0.54f)
                 )
             }
-        }
-    }
-}
-
-private fun resolveSkyGradient(
-    category: WeatherCategory,
-    isDay: Boolean,
-    isSunsetGolden: Boolean
-): List<Color> {
-    if (isSunsetGolden && category in listOf(WeatherCategory.CLEAR, WeatherCategory.PARTLY_CLOUDY)) {
-        return listOf(Color(0xFF1A224A), Color(0xFF422C58), Color(0xFF9C4B46))
-    }
-    return when (category) {
-        WeatherCategory.CLEAR -> if (isDay) {
-            listOf(Color(0xFF11356B), Color(0xFF1E508A), Color(0xFF12233E))
-        } else {
-            listOf(Color(0xFF070C1B), Color(0xFF121C38), Color(0xFF0A0F1F))
-        }
-
-        WeatherCategory.PARTLY_CLOUDY -> if (isDay) {
-            listOf(Color(0xFF172F54), Color(0xFF28466E), Color(0xFF131D30))
-        } else {
-            listOf(Color(0xFF0A1021), Color(0xFF17223B), Color(0xFF0C1220))
-        }
-
-        WeatherCategory.CLOUDY, WeatherCategory.FOG -> {
-            listOf(Color(0xFF1A2230), Color(0xFF283345), Color(0xFF121721))
-        }
-
-        WeatherCategory.DRIZZLE, WeatherCategory.RAIN, WeatherCategory.HEAVY_RAIN -> {
-            listOf(Color(0xFF0E1B2E), Color(0xFF182C47), Color(0xFF0B121F))
-        }
-
-        WeatherCategory.THUNDERSTORM -> {
-            listOf(Color(0xFF131426), Color(0xFF21243E), Color(0xFF0D0E1A))
-        }
-
-        WeatherCategory.SNOW -> {
-            listOf(Color(0xFF1B2B44), Color(0xFF2D4363), Color(0xFF141E2F))
         }
     }
 }

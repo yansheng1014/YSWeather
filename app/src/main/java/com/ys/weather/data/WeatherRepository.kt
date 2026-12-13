@@ -42,16 +42,25 @@ class WeatherRepository(
         }
     }
 
-    suspend fun locateAndRefresh(): Result<WeatherSnapshot> {
-        val gpsCity = locationProvider.resolveCurrentCity()
+    suspend fun locateAndRefresh(forceFresh: Boolean = true): Result<WeatherSnapshot> {
+        val gpsCity = locationProvider.resolveCurrentCity(
+            forceFresh = forceFresh,
+            reverseGeocode = { lat, lon -> api.reverseGeocode(lat, lon) }
+        )
         val resolved = gpsCity ?: api.fetchIpCity() ?: cache.getSelectedCity()
         cache.addOrUpdateCity(resolved)
         return refresh(resolved)
     }
 
+    suspend fun searchCities(query: String): List<CityLocation> = api.searchCities(query)
+
     suspend fun switchCity(city: CityLocation): WeatherSnapshot? {
         cache.selectCity(city)
         return cache.getCachedSnapshot(city.id)?.copy(isFromCache = true)
+    }
+
+    suspend fun removeCity(cityId: String) {
+        cache.removeCity(cityId)
     }
 
     private fun requestSystemWidgetsUpdate() {

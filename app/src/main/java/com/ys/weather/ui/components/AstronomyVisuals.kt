@@ -7,6 +7,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
@@ -22,6 +24,7 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ys.weather.engine.AstronomyEngine
@@ -31,97 +34,113 @@ import kotlin.math.abs
 import kotlin.math.cos
 
 /**
- * 精致日出日落 + 月升月落双轨天文动画：
- * 支持随当前时间或旋转表圈预览时间平滑移动发光太阳与月亮
+ * 精致日出日落 + 月升月落双轨交互天文画布：
+ * - 修复夜间两段轨迹不相连（不再产生贯穿地平线的直线弦）；
+ * - 支持手指直接在轨迹上左右拖动实时预览任意时刻太阳与月亮位置。
  */
 @Composable
 fun SunMoonOrbitCanvas(
     astronomy: AstronomyInfo,
     previewMinuteOfDay: Int,
+    onScrubMinute: ((Int) -> Unit)? = null,
     animate: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    val glowPulse: Float
-    if (animate) {
+    val glowPulse: Float = if (animate) {
         val transition = rememberInfiniteTransition(label = "orbit_glow")
         val p by transition.animateFloat(
             initialValue = 0.88f,
-            targetValue = 1.15f,
+            targetValue = 1.14f,
             animationSpec = infiniteRepeatable(
                 animation = tween(2600, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Reverse
             ),
             label = "sun_glow"
         )
-        glowPulse = p
+        p
     } else {
-        glowPulse = 1.0f
+        1.0f
+    }
+
+    val gestureModifier = if (onScrubMinute != null) {
+        Modifier
+            .pointerInput(onScrubMinute) {
+                detectTapGestures { pos ->
+                    val padX = size.width * 0.06f
+                    val usable = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val frac = ((pos.x - padX) / usable).coerceIn(0f, 1f)
+                    onScrubMinute((frac * 1439f).toInt())
+                }
+            }
+            .pointerInput(onScrubMinute) {
+                detectHorizontalDragGestures { change, _ ->
+                    change.consume()
+                    val padX = size.width * 0.06f
+                    val usable = (size.width - padX * 2f).coerceAtLeast(1f)
+                    val frac = ((change.position.x - padX) / usable).coerceIn(0f, 1f)
+                    onScrubMinute((frac * 1439f).toInt())
+                }
+            }
+    } else {
+        Modifier
     }
 
     Canvas(
         modifier = modifier
             .fillMaxWidth()
-            .height(92.dp)
+            .height(84.dp)
+            .then(gestureModifier)
     ) {
         val w = size.width
         val h = size.height
-        val padX = w * 0.08f
-        val usableW = w - padX * 2
+        val padX = w * 0.06f
+        val usableW = w - padX * 2f
         val horizonY = h * 0.56f
-        val ampY = h * 0.36f
+        val ampY = h * 0.37f
 
         // 1. 地平线发光带
         drawLine(
             brush = Brush.horizontalGradient(
-                listOf(Color.Transparent, Color(0x6696B2DF), Color.Transparent)
+                listOf(Color.Transparent, Color(0x80BDD4F5), Color.Transparent)
             ),
-            start = Offset(padX * 0.5f, horizonY),
-            end = Offset(w - padX * 0.5f, horizonY),
-            strokeWidth = 1.4.dp.toPx()
+            start = Offset(padX * 0.4f, horizonY),
+            end = Offset(w - padX * 0.4f, horizonY),
+            strokeWidth = 1.2.dp.toPx()
         )
 
-        // 2. 太阳完整轨迹（白天暖金，夜间靛蓝）
+        // 2. 太阳完整轨迹：拆分白天连续弧 + 左右两段独立夜间弧（彻底消除横跨弦线）
         val dayPath = Path()
         val nightPath = Path()
-        var dayStarted = false
-        var nightStarted = false
-        val steps = 72
+        var prevAbove: Boolean? = null
+        val steps = 96
         for (i in 0..steps) {
             val minute = (i * 1440) / steps
             val x = padX + (minute / 1440f) * usableW
             val elev = AstronomyEngine.sunNormalizedElevation(minute, astronomy)
             val y = horizonY - elev * ampY
-            if (elev >= 0f) {
-                if (!dayStarted) {
-                    dayPath.moveTo(x, y)
-                    dayStarted = true
-                } else {
-                    dayPath.lineTo(x, y)
-                }
+            val above = elev >= 0f
+            if (above) {
+                if (prevAbove != true) dayPath.moveTo(x, y) else dayPath.lineTo(x, y)
             } else {
-                if (!nightStarted) {
-                    nightPath.moveTo(x, y)
-                    nightStarted = true
-                } else {
-                    nightPath.lineTo(x, y)
-                }
+                if (prevAbove != false) nightPath.moveTo(x, y) else nightPath.lineTo(x, y)
             }
+            prevAbove = above
         }
 
-        // 夜间微暗弧
+        // 夜间微暗弧（左右独立分段）
         drawPath(
             path = nightPath,
-            color = Color(0xFF47639E).copy(alpha = 0.45f),
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+            color = Color(0xFF7CA0DE).copy(alpha = 0.42f),
+            style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
         )
 
         // 白天暖金弧
         drawPath(
             path = dayPath,
             brush = Brush.horizontalGradient(
-                listOf(Color(0xFFFFB96B), Color(0xFFFFE082), Color(0xFFFF8663))
+                listOf(Color(0xFFFFC875), Color(0xFFFFE68F), Color(0xFFFF8F6B))
             ),
-            style = Stroke(width = 2.8.dp.toPx(), cap = StrokeCap.Round)
+            style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round)
         )
 
         // 3. 月亮轨迹（柔和银蓝虚线）
@@ -135,9 +154,9 @@ fun SunMoonOrbitCanvas(
         }
         drawPath(
             path = moonPath,
-            color = Color(0xFF9AC2FF).copy(alpha = 0.34f),
+            color = Color(0xFFC2DCFF).copy(alpha = 0.42f),
             style = Stroke(
-                width = 1.4.dp.toPx(),
+                width = 1.3.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 5f))
             )
         )
@@ -145,11 +164,19 @@ fun SunMoonOrbitCanvas(
         // 4. 日出 / 日落交点标记
         val srX = padX + (astronomy.sunriseMinute / 1440f) * usableW
         val ssX = padX + (astronomy.sunsetMinute / 1440f) * usableW
-        drawCircle(color = Color(0xFFFFC878), radius = 3.dp.toPx(), center = Offset(srX, horizonY))
-        drawCircle(color = Color(0xFFFF8A66), radius = 3.dp.toPx(), center = Offset(ssX, horizonY))
+        drawCircle(color = Color(0xFFFFD080), radius = 2.8.dp.toPx(), center = Offset(srX, horizonY))
+        drawCircle(color = Color(0xFFFF8E6E), radius = 2.8.dp.toPx(), center = Offset(ssX, horizonY))
 
-        // 5. 当前预览时刻的太阳位置
+        // 5. 当前时刻垂直细引导线
         val curX = padX + (previewMinuteOfDay / 1440f) * usableW
+        drawLine(
+            color = Color(0x38FFFFFF),
+            start = Offset(curX, h * 0.08f),
+            end = Offset(curX, h * 0.94f),
+            strokeWidth = 1.dp.toPx()
+        )
+
+        // 6. 当前预览时刻的太阳位置
         val sunElev = AstronomyEngine.sunNormalizedElevation(previewMinuteOfDay, astronomy)
         val sunY = horizonY - sunElev * ampY
         val sunAbove = sunElev >= 0f
@@ -157,28 +184,28 @@ fun SunMoonOrbitCanvas(
         drawCircle(
             brush = Brush.radialGradient(
                 colors = if (sunAbove) {
-                    listOf(Color(0x99FFB65C), Color.Transparent)
+                    listOf(Color(0xAAFFC266), Color.Transparent)
                 } else {
-                    listOf(Color(0x557595D9), Color.Transparent)
+                    listOf(Color(0x6688A8E6), Color.Transparent)
                 },
                 center = Offset(curX, sunY),
-                radius = 14.dp.toPx() * glowPulse
+                radius = 13.dp.toPx() * glowPulse
             ),
-            radius = 14.dp.toPx() * glowPulse,
+            radius = 13.dp.toPx() * glowPulse,
             center = Offset(curX, sunY)
         )
         drawCircle(
-            color = if (sunAbove) Color(0xFFFFE89C) else Color(0xFF8AA4D6),
-            radius = 4.6.dp.toPx(),
+            color = if (sunAbove) Color(0xFFFFEEA3) else Color(0xFFA2BCEB),
+            radius = 4.4.dp.toPx(),
             center = Offset(curX, sunY)
         )
 
-        // 6. 当前预览时刻的月亮位置
+        // 7. 当前预览时刻的月亮位置
         val moonElev = AstronomyEngine.moonNormalizedElevation(previewMinuteOfDay, astronomy)
         val moonY = horizonY - moonElev * (ampY * 0.78f)
         drawCircle(
-            color = Color(0xFFDCEBFF).copy(alpha = if (moonElev >= 0f) 0.95f else 0.42f),
-            radius = 3.4.dp.toPx(),
+            color = Color(0xFFE6F2FF).copy(alpha = if (moonElev >= 0f) 0.96f else 0.48f),
+            radius = 3.2.dp.toPx(),
             center = Offset(curX, moonY)
         )
     }
@@ -190,7 +217,7 @@ fun SunMoonOrbitCanvas(
 @Composable
 fun RealisticMoonPhaseDisc(
     phaseFraction: Double,
-    size: Dp = 44.dp,
+    size: Dp = 40.dp,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier.size(size)) {
@@ -200,10 +227,9 @@ fun RealisticMoonPhaseDisc(
             addOval(Rect(center.x - r, center.y - r, center.x + r, center.y + r))
         }
 
-        // 外圈微弱月晕
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0x33DCE6FF), Color.Transparent),
+                colors = listOf(Color(0x40E2ECFF), Color.Transparent),
                 center = center,
                 radius = r * 1.32f
             ),
@@ -212,21 +238,18 @@ fun RealisticMoonPhaseDisc(
         )
 
         clipPath(moonClip) {
-            // 暗面底色
-            drawCircle(color = Color(0xFF1D2438), radius = r, center = center)
+            drawCircle(color = Color(0xFF1F2B47), radius = r, center = center)
 
             val litBrush = Brush.radialGradient(
-                colors = listOf(Color(0xFFFFFBF0), Color(0xFFE4E1D0)),
+                colors = listOf(Color(0xFFFFFCF2), Color(0xFFE8E4D3)),
                 center = Offset(center.x - r * 0.2f, center.y - r * 0.2f),
                 radius = r * 1.4f
             )
 
-            // phase: 0=新月, 0.25=上弦(右亮), 0.5=满月, 0.75=下弦(左亮)
             val waxing = phaseFraction < 0.5
-            val k = cos(2.0 * PI * phaseFraction).toFloat() // 1 (new) -> 0 (quarter) -> -1 (full)
+            val k = cos(2.0 * PI * phaseFraction).toFloat()
             val termRx = abs(k) * r
 
-            // 先画亮半圆（上弦在右，下弦在左）
             drawArc(
                 brush = litBrush,
                 startAngle = if (waxing) -90f else 90f,
@@ -234,8 +257,7 @@ fun RealisticMoonPhaseDisc(
                 useCenter = true
             )
 
-            // 再用椭圆修饰明暗交界线（亏/盈）
-            val fillLitOval = k < 0f // 超过半月（凸月/满月）用亮色椭圆补齐；不足半月（蛾眉/残月）用暗色椭圆切去
+            val fillLitOval = k < 0f
             val ovalRect = Rect(center.x - termRx, center.y - r, center.x + termRx, center.y + r)
             if (fillLitOval) {
                 drawOval(
@@ -245,33 +267,31 @@ fun RealisticMoonPhaseDisc(
                 )
             } else {
                 drawOval(
-                    color = Color(0xFF1D2438),
+                    color = Color(0xFF1F2B47),
                     topLeft = ovalRect.topLeft,
                     size = ovalRect.size
                 )
             }
 
-            // 极淡月海纹理增加写实质感
             drawCircle(
-                color = Color(0x164E5468),
+                color = Color(0x184E5870),
                 radius = r * 0.22f,
                 center = Offset(center.x + r * 0.20f, center.y - r * 0.18f)
             )
             drawCircle(
-                color = Color(0x144E5468),
+                color = Color(0x164E5870),
                 radius = r * 0.28f,
                 center = Offset(center.x - r * 0.16f, center.y + r * 0.22f)
             )
             drawCircle(
-                color = Color(0x124E5468),
+                color = Color(0x144E5870),
                 radius = r * 0.14f,
                 center = Offset(center.x + r * 0.34f, center.y + r * 0.26f)
             )
         }
 
-        // 精细月轮描边
         drawCircle(
-            color = Color(0x44C8D8F5),
+            color = Color(0x55D4E2FA),
             radius = r - 0.5.dp.toPx(),
             center = center,
             style = Stroke(width = 1.dp.toPx())

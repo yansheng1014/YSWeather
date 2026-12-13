@@ -14,6 +14,7 @@ import com.ys.weather.model.CityLocation
 import com.ys.weather.model.PressureSample
 import com.ys.weather.model.SmartWeatherAlert
 import com.ys.weather.model.WeatherSnapshot
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -36,7 +37,11 @@ data class WeatherUiState(
     val barometer: BarometerReading? = null,
     val smartAlert: SmartWeatherAlert? = null,
     val isRefreshing: Boolean = false,
-    val isOffline: Boolean = false
+    val isLocating: Boolean = false,
+    val isOffline: Boolean = false,
+    val searchQuery: String = "",
+    val searchResults: List<CityLocation> = emptyList(),
+    val isSearching: Boolean = false
 )
 
 class WeatherViewModel(application: Application) : AndroidViewModel(application) {
@@ -45,8 +50,9 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     private val _baseState = MutableStateFlow(WeatherUiState())
     private val _pressureHistory = MutableStateFlow<List<PressureSample>>(emptyList())
+    private var searchJob: Job? = null
 
-    // 仅在 UI 处于活跃态时监听 Watch7 硬件气压计，熄屏或切后台 3 秒后自动注销传感器
+    // 仅在前台活跃态监听 Watch7 硬件气压计，熄屏或切后台 3 秒后自动注销
     private val hardwarePressureFlow = repository.barometerSensor.pressureFlow()
         .onEach { hpa ->
             viewModelScope.launch {
@@ -120,10 +126,10 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun locateAndRefresh() {
+    fun locateAndRefresh(forceFresh: Boolean = true) {
         viewModelScope.launch {
-            _baseState.update { it.copy(isRefreshing = true) }
-            val result = repository.locateAndRefresh()
+            _baseState.update { it.copy(isRefreshing = true, isLocating = true) }
+            val result = repository.locateAndRefresh(forceFresh = forceFresh)
             result.onSuccess { fresh ->
                 _baseState.update {
                     it.copy(
@@ -131,11 +137,12 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                         selectedCity = fresh.city,
                         astronomy = AstronomyEngine.compute(fresh.city.latitude, fresh.city.longitude),
                         isRefreshing = false,
+                        isLocating = false,
                         isOffline = false
                     )
                 }
             }.onFailure {
-                _baseState.update { it.copy(isRefreshing = false, isOffline = true) }
+                _baseState.update { it.copy(isRefreshing = false, isLocating = false, isOffline = true) }
             }
         }
     }
@@ -148,10 +155,38 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                     selectedCity = city,
                     snapshot = cached ?: it.snapshot,
                     astronomy = AstronomyEngine.compute(city.latitude, city.longitude),
-                    isOffline = cached != null
+                    isOffline = cached != null,
+                    searchQuery = "",
+                    searchResults = emptyList(),
+                    isSearching = false
                 )
             }
             refreshCurrent()
         }
+    }
+
+    fun removeCity(cityId: String) {
+        viewModelScope.launch {
+            repository.removeCity(cityId)
+        }
+    }
+
+    fun searchCities(query: String) {
+        searchJob?.cancel()
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _baseState.update { it.copy(searchQuery = "", searchResults = emptyList(), isSearching = false) }
+            return
+        }
+        _baseState.update { it.copy(searchQuery = trimmed, isSearching = true, searchResults = emptyList()) }
+        searchJob = viewModelScope.launch {
+            val results = repository.searchCities(trimmed)
+            _baseState.update { it.copy(searchResults = results, isSearching = false) }
+        }
+    }
+
+    fun clearSearch() {
+        searchJob?.cancel()
+        _baseState.update { it.copy(searchQuery = "", searchResults = emptyList(), isSearching = false) }
     }
 }
