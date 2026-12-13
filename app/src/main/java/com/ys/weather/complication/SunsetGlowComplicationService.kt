@@ -15,7 +15,7 @@ import androidx.wear.watchface.complications.datasource.ComplicationRequest
 import androidx.wear.watchface.complications.datasource.SuspendingComplicationDataSourceService
 import com.ys.weather.MainActivity
 import com.ys.weather.R
-import com.ys.weather.data.local.WeatherCacheStore
+import com.ys.weather.data.WeatherRepository
 
 class SunsetGlowComplicationService : SuspendingComplicationDataSourceService() {
 
@@ -23,7 +23,7 @@ class SunsetGlowComplicationService : SuspendingComplicationDataSourceService() 
         buildData(type, 84, "绚丽", 68, null)
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
-        val snap = WeatherCacheStore(applicationContext).getCachedSnapshot()
+        val snap = WeatherRepository(applicationContext).getFreshSnapshotForWidget()
         val glow = snap?.sunsetGlow
         val score = glow?.sunsetScore ?: 55
         val grade = glow?.sunsetGrade ?: "较佳"

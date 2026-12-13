@@ -170,27 +170,37 @@ fun MainWeatherScreen(
                     )
                 }
 
-                // 2. 智能预警横幅（仅当有降水/气压骤降/大风/强UV/重污染时出现）
+                // 2. 智能预警紧凑毛玻璃胶囊（文字与高度严丝合缝，无多余留白）
                 if (state.smartAlert != null) {
                     item(key = "alert") {
-                        Card(
-                            onClick = onRefresh,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = CardDefaults.cardColors(
-                                containerColor = Color(0x6B4D2818),
-                                contentColor = WeatherPalette.SunsetGold
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Text(
-                                text = state.smartAlert.label,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = WeatherPalette.SunsetGold
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0x7A4A2816))
+                                    .border(0.75.dp, WeatherPalette.SunsetGold.copy(alpha = 0.45f), RoundedCornerShape(50))
+                                    .clickable(onClick = onRefresh)
+                                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(WeatherPalette.SunsetGold)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = state.smartAlert.label,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = WeatherPalette.SunsetGold
+                                )
+                            }
                         }
                     }
                 }
@@ -231,7 +241,7 @@ fun MainWeatherScreen(
                     }
                 }
 
-                // 4. 未来 7 日预报
+                // 4. 未来 7 日预报：合并为单个通透圆角玻璃卡片，行间极细分割线，紧凑精致无空洞
                 if (daily.isNotEmpty()) {
                     item(key = "daily_header") {
                         ListHeader(
@@ -248,15 +258,7 @@ fun MainWeatherScreen(
                         }
                     }
 
-                    itemsIndexed(daily, key = { _, d -> "day_${d.dateIso}" }) { index, day ->
-                        val startFrac = ((day.tempMinC - weekMin) / weekSpan).toFloat().coerceIn(0f, 1f)
-                        val endFrac = ((day.tempMaxC - weekMin) / weekSpan).toFloat().coerceIn(startFrac + 0.10f, 1f)
-                        val currentDotFrac = if (index == 0 && current != null) {
-                            ((current.temperatureC - weekMin) / weekSpan).toFloat().coerceIn(startFrac, endFrac)
-                        } else {
-                            null
-                        }
-
+                    item(key = "daily_unified_card") {
                         Card(
                             onClick = {},
                             enabled = false,
@@ -265,18 +267,38 @@ fun MainWeatherScreen(
                                 .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec),
                             colors = CardDefaults.cardColors(
-                                containerColor = if (index == 0) atmosphere.cardContainerElevated else atmosphere.cardContainer,
+                                containerColor = atmosphere.cardContainer,
                                 contentColor = atmosphere.onSurface
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            DailyForecastRow(
-                                day = day,
-                                isToday = index == 0,
-                                startFrac = startFrac,
-                                endFrac = endFrac,
-                                currentDotFrac = currentDotFrac
-                            )
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                daily.forEachIndexed { index, day ->
+                                    val startFrac = ((day.tempMinC - weekMin) / weekSpan).toFloat().coerceIn(0f, 1f)
+                                    val endFrac = ((day.tempMaxC - weekMin) / weekSpan).toFloat().coerceIn(startFrac + 0.10f, 1f)
+                                    val currentDotFrac = if (index == 0 && current != null) {
+                                        ((current.temperatureC - weekMin) / weekSpan).toFloat().coerceIn(startFrac, endFrac)
+                                    } else {
+                                        null
+                                    }
+                                    DailyForecastRow(
+                                        day = day,
+                                        isToday = index == 0,
+                                        startFrac = startFrac,
+                                        endFrac = endFrac,
+                                        currentDotFrac = currentDotFrac
+                                    )
+                                    if (index < daily.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 5.dp)
+                                                .height(0.6.dp)
+                                                .background(Color(0x1EFFFFFF))
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -601,13 +623,11 @@ private fun HeroWeatherSection(
     val snap = state.snapshot
     val current = snap?.current
     val today = snap?.daily?.firstOrNull()
-    val aqi = snap?.airQuality
-    val glow = snap?.sunsetGlow
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 2.dp, bottom = 10.dp),
+            .padding(top = 6.dp, bottom = 14.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // 城市标题（点击进入城市管理）
@@ -630,7 +650,7 @@ private fun HeroWeatherSection(
             }
             Text(
                 text = if (state.selectedCity.isCurrentGps) "◎ ${state.selectedCity.name}" else state.selectedCity.name,
-                fontSize = 14.5.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = atmosphere.onSurface,
                 maxLines = 1,
@@ -649,15 +669,15 @@ private fun HeroWeatherSection(
             Text(
                 text = state.selectedCity.admin,
                 fontSize = 10.sp,
-                color = atmosphere.onSurfaceVariant.copy(alpha = 0.82f),
+                color = atmosphere.onSurfaceVariant.copy(alpha = 0.85f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
-        Spacer(Modifier.height(6.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // 主视觉：精致矢量动效图标 + 超大温度（点击可手动刷新）
+        // 主视觉：3D 高清天气图标 + 超大温度（点击可手动刷新）
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -669,7 +689,7 @@ private fun HeroWeatherSection(
             WeatherIcon(
                 category = current?.category ?: WeatherCategory.PARTLY_CLOUDY,
                 isDay = current?.isDay ?: true,
-                size = 40.dp,
+                size = 48.dp,
                 animated = true
             )
             Spacer(Modifier.width(8.dp))
@@ -684,13 +704,15 @@ private fun HeroWeatherSection(
             ) { text ->
                 Text(
                     text = text,
-                    fontSize = 52.sp,
+                    fontSize = 54.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White,
                     letterSpacing = (-1.5).sp
                 )
             }
         }
+
+        Spacer(Modifier.height(4.dp))
 
         // 天气状态与体感
         Text(
@@ -699,61 +721,19 @@ private fun HeroWeatherSection(
             } else {
                 "正在获取实时气象…"
             },
-            fontSize = 12.5.sp,
+            fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
             color = atmosphere.onSurface
         )
 
         if (today != null) {
-            Spacer(Modifier.height(2.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = "最高 ${today.tempMaxC.roundToInt()}°   最低 ${today.tempMinC.roundToInt()}°",
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 color = atmosphere.onSurfaceVariant
             )
         }
-
-        Spacer(Modifier.height(10.dp))
-
-        // 精炼状态胶囊：AQI 与 晚霞
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val aqiColor = when {
-                (aqi?.aqi ?: 35) <= 50 -> WeatherPalette.AqiGood
-                (aqi?.aqi ?: 35) <= 100 -> WeatherPalette.AqiModerate
-                else -> WeatherPalette.AqiPoor
-            }
-            HeroTonalBadge(
-                text = if (aqi != null) "空气${aqi.levelLabel} ${aqi.aqi}" else "AQI --",
-                accent = aqiColor
-            )
-            HeroTonalBadge(
-                text = if (glow != null) "晚霞 ${glow.sunsetScore}%" else "晚霞 --",
-                accent = WeatherPalette.SunsetCoral
-            )
-        }
-    }
-}
-
-@Composable
-private fun HeroTonalBadge(text: String, accent: Color) {
-    val atmosphere = LocalWeatherAtmosphere.current
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(atmosphere.cardContainer)
-            .border(0.75.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(50))
-            .padding(horizontal = 10.dp, vertical = 4.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = text,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Medium,
-            color = accent
-        )
     }
 }
 
@@ -996,7 +976,7 @@ private fun DailyForecastRow(
         WeatherIcon(
             category = day.category,
             isDay = true,
-            size = 20.dp,
+            size = 22.dp,
             animated = false
         )
         Spacer(Modifier.width(6.dp))

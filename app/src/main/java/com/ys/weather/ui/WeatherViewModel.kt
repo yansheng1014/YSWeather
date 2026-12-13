@@ -106,6 +106,13 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun refreshIfStale(maxAgeMillis: Long = 10 * 60_000L) {
+        val lastUpdated = _baseState.value.snapshot?.updatedAtMillis ?: 0L
+        if (!_baseState.value.isRefreshing && System.currentTimeMillis() - lastUpdated >= maxAgeMillis) {
+            refreshCurrent()
+        }
+    }
+
     fun refreshCurrent() {
         viewModelScope.launch {
             _baseState.update { it.copy(isRefreshing = true) }

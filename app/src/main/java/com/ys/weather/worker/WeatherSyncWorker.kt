@@ -18,6 +18,12 @@ class WeatherSyncWorker(
 
     override suspend fun doWork(): Result {
         val repo = WeatherRepository(applicationContext)
+        // 同步记录一次手表气压样本，确保 3 小时气压变天预警在后台也持续准确
+        runCatching {
+            repo.barometerSensor.readOnce()?.let { hpa ->
+                repo.cache.recordPressureSample(hpa)
+            }
+        }
         return repo.refresh().fold(
             onSuccess = { Result.success() },
             onFailure = { Result.retry() }
@@ -32,13 +38,13 @@ class WeatherSyncWorker(
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
 
-            val request = PeriodicWorkRequestBuilder<WeatherSyncWorker>(60, TimeUnit.MINUTES)
+            val request = PeriodicWorkRequestBuilder<WeatherSyncWorker>(30, TimeUnit.MINUTES)
                 .setConstraints(constraints)
                 .build()
 
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 WORK_NAME,
-                ExistingPeriodicWorkPolicy.KEEP,
+                ExistingPeriodicWorkPolicy.UPDATE,
                 request
             )
         }

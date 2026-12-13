@@ -18,7 +18,7 @@ import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
 import com.ys.weather.MainActivity
-import com.ys.weather.data.local.WeatherCacheStore
+import com.ys.weather.data.WeatherRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,8 +34,7 @@ class WeatherTileService : TileService() {
         CallbackToFutureAdapter.getFuture { completer ->
             val job = serviceScope.launch {
                 try {
-                    val cache = WeatherCacheStore(applicationContext)
-                    val snap = cache.getCachedSnapshot()
+                    val snap = WeatherRepository(applicationContext).getFreshSnapshotForWidget()
 
                     val city = snap?.city?.name ?: "云晴"
                     val temp = snap?.current?.temperatureC?.roundToInt()?.let { "${it}°" } ?: "--°"

@@ -9,6 +9,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.wear.compose.material3.AppScaffold
@@ -41,6 +43,11 @@ private fun YSWeatherAppRoot(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val navController = rememberSwipeDismissableNavController()
+
+    // 每次回到前台自动检查数据新鲜度，确保实时更新并同步表盘组件与磁贴
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        viewModel.refreshIfStale(maxAgeMillis = 10 * 60_000L)
+    }
 
     val current = state.snapshot?.current
     val glow = state.snapshot?.sunsetGlow

@@ -7,14 +7,20 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
@@ -25,8 +31,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.ys.weather.R
 import com.ys.weather.engine.AstronomyEngine
 import com.ys.weather.model.AstronomyInfo
 import kotlin.math.PI
@@ -212,89 +221,110 @@ fun SunMoonOrbitCanvas(
 }
 
 /**
- * 3D 质感真实月相圆盘：依据 phase (0..1) 实时绘制明暗交界线与月海细节
+ * 逼真 3D 月相圆盘：
+ * 以高清 3D 满月表面纹理为底，叠加天文精确球面明暗交界线（保留地球反照微弱暗面陨石坑质感）与月晕光环。
  */
 @Composable
 fun RealisticMoonPhaseDisc(
     phaseFraction: Double,
-    size: Dp = 40.dp,
+    size: Dp = 42.dp,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val r = this.size.minDimension / 2f
-        val center = Offset(this.size.width / 2f, this.size.height / 2f)
-        val moonClip = Path().apply {
-            addOval(Rect(center.x - r, center.y - r, center.x + r, center.y + r))
+    Box(
+        modifier = modifier.size(size),
+        contentAlignment = Alignment.Center
+    ) {
+        // 1. 柔和外月晕
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = this.size.minDimension / 2f
+            val center = Offset(this.size.width / 2f, this.size.height / 2f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0x55E6F0FF), Color.Transparent),
+                    center = center,
+                    radius = r * 1.28f
+                ),
+                radius = r * 1.28f,
+                center = center
+            )
         }
 
-        drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(Color(0x40E2ECFF), Color.Transparent),
-                center = center,
-                radius = r * 1.32f
-            ),
-            radius = r * 1.32f,
-            center = center
+        // 2. 高清 3D 月面纹理底图
+        Image(
+            painter = painterResource(id = R.drawable.ic_moon_3d),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(CircleShape)
         )
 
-        clipPath(moonClip) {
-            drawCircle(color = Color(0xFF1F2B47), radius = r, center = center)
+        // 3. 天文精确明暗交界阴影层（半透明地球反照阴影，暗部仍隐约可见真实月海纹理）
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = this.size.minDimension / 2f
+            val center = Offset(this.size.width / 2f, this.size.height / 2f)
+            val moonClip = Path().apply {
+                addOval(Rect(center.x - r, center.y - r, center.x + r, center.y + r))
+            }
+            val shadowColor = Color(0xD80A1326)
 
-            val litBrush = Brush.radialGradient(
-                colors = listOf(Color(0xFFFFFCF2), Color(0xFFE8E4D3)),
-                center = Offset(center.x - r * 0.2f, center.y - r * 0.2f),
-                radius = r * 1.4f
-            )
+            clipPath(moonClip) {
+                val waxing = phaseFraction < 0.5
+                val k = cos(2.0 * PI * phaseFraction).toFloat() // 1=新月, 0=弦月, -1=满月
+                val termRx = abs(k) * r
 
-            val waxing = phaseFraction < 0.5
-            val k = cos(2.0 * PI * phaseFraction).toFloat()
-            val termRx = abs(k) * r
+                // 阴影半圆（盈月时暗部在左 90..270°，亏月时暗部在右 -90..90°）
+                if (k > -0.98f) {
+                    val darkPath = Path().apply {
+                        if (waxing) {
+                            // 左侧暗部半圆
+                            arcTo(Rect(center.x - r, center.y - r, center.x + r, center.y + r), 90f, 180f, false)
+                            if (k >= 0f) {
+                                // 不足半月：暗部向右凸出（椭圆右半边）
+                                arcTo(Rect(center.x - termRx, center.y - r, center.x + termRx, center.y + r), -90f, 180f, false)
+                            } else {
+                                // 超过半月：暗部向左凹进（椭圆左半边）
+                                arcTo(Rect(center.x - termRx, center.y - r, center.x + termRx, center.y + r), -90f, -180f, false)
+                            }
+                            close()
+                        } else {
+                            // 右侧暗部半圆
+                            arcTo(Rect(center.x - r, center.y - r, center.x + r, center.y + r), -90f, 180f, false)
+                            if (k >= 0f) {
+                                // 不足半月：暗部向左凸出
+                                arcTo(Rect(center.x - termRx, center.y - r, center.x + termRx, center.y + r), 90f, 180f, false)
+                            } else {
+                                // 超过半月：暗部向右凹进
+                                arcTo(Rect(center.x - termRx, center.y - r, center.x + termRx, center.y + r), 90f, -180f, false)
+                            }
+                            close()
+                        }
+                    }
+                    drawPath(path = darkPath, color = shadowColor)
+                }
 
-            drawArc(
-                brush = litBrush,
-                startAngle = if (waxing) -90f else 90f,
-                sweepAngle = 180f,
-                useCenter = true
-            )
-
-            val fillLitOval = k < 0f
-            val ovalRect = Rect(center.x - termRx, center.y - r, center.x + termRx, center.y + r)
-            if (fillLitOval) {
-                drawOval(
-                    brush = litBrush,
-                    topLeft = ovalRect.topLeft,
-                    size = ovalRect.size
-                )
-            } else {
-                drawOval(
-                    color = Color(0xFF1F2B47),
-                    topLeft = ovalRect.topLeft,
-                    size = ovalRect.size
+                // 球面边缘柔暗光晕（Limb Darkening）增加立体球感
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.72f to Color.Transparent,
+                            1.0f to Color(0x55081020)
+                        ),
+                        center = center,
+                        radius = r
+                    ),
+                    radius = r,
+                    center = center
                 )
             }
 
+            // 极细月轮银边
             drawCircle(
-                color = Color(0x184E5870),
-                radius = r * 0.22f,
-                center = Offset(center.x + r * 0.20f, center.y - r * 0.18f)
-            )
-            drawCircle(
-                color = Color(0x164E5870),
-                radius = r * 0.28f,
-                center = Offset(center.x - r * 0.16f, center.y + r * 0.22f)
-            )
-            drawCircle(
-                color = Color(0x144E5870),
-                radius = r * 0.14f,
-                center = Offset(center.x + r * 0.34f, center.y + r * 0.26f)
+                color = Color(0x48DDE8FF),
+                radius = r - 0.5.dp.toPx(),
+                center = center,
+                style = Stroke(width = 0.8.dp.toPx())
             )
         }
-
-        drawCircle(
-            color = Color(0x55D4E2FA),
-            radius = r - 0.5.dp.toPx(),
-            center = center,
-            style = Stroke(width = 1.dp.toPx())
-        )
     }
 }

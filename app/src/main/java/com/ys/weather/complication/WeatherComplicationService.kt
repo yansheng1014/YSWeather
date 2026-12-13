@@ -15,7 +15,7 @@ import androidx.wear.watchface.complications.datasource.ComplicationRequest
 import androidx.wear.watchface.complications.datasource.SuspendingComplicationDataSourceService
 import com.ys.weather.MainActivity
 import com.ys.weather.R
-import com.ys.weather.data.local.WeatherCacheStore
+import com.ys.weather.data.WeatherRepository
 import kotlin.math.roundToInt
 
 class WeatherComplicationService : SuspendingComplicationDataSourceService() {
@@ -24,7 +24,7 @@ class WeatherComplicationService : SuspendingComplicationDataSourceService() {
         buildData(type, 24f, 16f, 27f, "晴", 82, null)
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
-        val snap = WeatherCacheStore(applicationContext).getCachedSnapshot()
+        val snap = WeatherRepository(applicationContext).getFreshSnapshotForWidget()
         val temp = snap?.current?.temperatureC?.toFloat() ?: 22f
         val min = snap?.daily?.firstOrNull()?.tempMinC?.toFloat() ?: (temp - 5f)
         val max = snap?.daily?.firstOrNull()?.tempMaxC?.toFloat() ?: (temp + 5f)
