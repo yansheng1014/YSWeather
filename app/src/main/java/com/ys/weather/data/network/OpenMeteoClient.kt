@@ -388,15 +388,14 @@ class OpenMeteoClient {
     }
 
     private fun splitChineseRegionParts(segment: String): List<String> {
-        // 1. 先按行政后缀拆词（如「河南省南阳市卧龙区」→「河南」「南阳」「卧龙」）
+        // 1. 先按行政后缀拆词（如「河南省南阳市卧龙区」→「河南」「南阳」「卧龙」；注意保留「郑州/杭州/广州」中的「州」）
         val bySuffix = segment
             .replace("特别行政区", " ")
             .replace("自治区", " ")
+            .replace("自治州", " ")
             .replace("地区", " ")
             .replace("省", " ")
             .replace("市", " ")
-            .replace("州", " ")
-            .replace("盟", " ")
             .split(Regex("\\s+"))
             .filter { it.isNotBlank() }
 
@@ -472,7 +471,7 @@ class OpenMeteoClient {
         for (ek in earlyKws) {
             val eLow = ek.lowercase(Locale.ROOT)
             if (adminNorm.contains(eLow)) score += 40
-            if (nameNorm == eLow) score += 25
+            if (nameNorm == eLow) score += 80
         }
 
         if (hasChinese && item.isChina) score += 30
@@ -576,36 +575,6 @@ class OpenMeteoClient {
             }
         }
     }.getOrDefault(emptyList())
-
-    /**
-     * 免 Key 国内 IP 定位兜底（无 GMS 且 GPS 无信号时启用）
-     */
-    suspend fun fetchIpCity(): CityLocation? = withContext(Dispatchers.IO) {
-        runCatching {
-            val req = Request.Builder()
-                .url("http://ip-api.com/json/?lang=zh-CN&fields=status,city,regionName,lat,lon")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching null
-                val body = resp.body?.string() ?: return@runCatching null
-                val obj = json.parseToJsonElement(body).jsonObject
-                if (obj["status"]?.jsonPrimitive?.content != "success") return@runCatching null
-                val cityName = normalizeChinese(obj["city"]?.jsonPrimitive?.content.orEmpty()).removeSuffix("市")
-                val region = normalizeChinese(obj["regionName"]?.jsonPrimitive?.content.orEmpty()).removeSuffix("省")
-                val lat = obj["lat"]?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
-                val lon = obj["lon"]?.jsonPrimitive?.doubleOrNull ?: return@runCatching null
-                if (cityName.isBlank()) return@runCatching null
-                CityLocation(
-                    id = "ip_${(lat * 10).toInt()}_${(lon * 10).toInt()}",
-                    name = cityName,
-                    admin = region,
-                    latitude = lat,
-                    longitude = lon,
-                    isCurrentGps = true
-                )
-            }
-        }.getOrNull()
-    }
 
     private fun fetchForecastJson(lat: Double, lon: Double): JsonObject {
         val url = buildString {

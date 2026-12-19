@@ -155,7 +155,7 @@ fun MainWeatherScreen(
 
         ScreenScaffold(
             scrollState = listState,
-            contentPadding = PaddingValues(top = 34.dp, bottom = 30.dp, start = 16.dp, end = 16.dp),
+            contentPadding = PaddingValues(top = 34.dp, bottom = 42.dp, start = 16.dp, end = 16.dp),
             edgeButton = {
                 EdgeButton(
                     onClick = onOpenCityManage,
@@ -1363,17 +1363,21 @@ private fun BarometerAltitudeCard(
                 fontWeight = FontWeight.Medium,
                 color = atmosphere.onSurface
             )
-            val diffText = barometer?.elevationDiffMeters?.let { d ->
+            val trendText = barometer?.trendLabel?.takeIf { it.isNotBlank() && it != "监测中" }.orEmpty()
+            val diffOnly = barometer?.elevationDiffMeters?.let { d ->
                 val sign = if (d >= 0) "+" else ""
-                " · 差${sign}${d.roundToInt()}m"
+                "差${sign}${d.roundToInt()}m"
             }.orEmpty()
-            Text(
-                text = (barometer?.trendLabel ?: "等待气压计") + diffText,
-                fontSize = 9.5.sp,
-                color = if (barometer?.isStormRisk == true) WeatherPalette.SunsetGold else atmosphere.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            val statusLine = listOf(trendText, diffOnly).filter { it.isNotBlank() }.joinToString(" · ")
+            if (statusLine.isNotEmpty()) {
+                Text(
+                    text = statusLine,
+                    fontSize = 9.5.sp,
+                    color = if (barometer?.isStormRisk == true) WeatherPalette.SunsetGold else atmosphere.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

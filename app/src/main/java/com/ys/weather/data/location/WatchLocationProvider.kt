@@ -90,6 +90,15 @@ class WatchLocationProvider(private val context: Context) {
         )
     }
 
+    private fun isValidCoordinate(loc: Location): Boolean {
+        val lat = loc.latitude
+        val lon = loc.longitude
+        if (lat.isNaN() || lon.isNaN()) return false
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return false
+        if (kotlin.math.abs(lat) < 0.01 && kotlin.math.abs(lon) < 0.01) return false
+        return true
+    }
+
     private fun ageMillis(loc: Location): Long {
         val elapsedAge = if (loc.elapsedRealtimeNanos > 0L) {
             (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
@@ -114,7 +123,7 @@ class WatchLocationProvider(private val context: Context) {
             runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
         }.filter { loc ->
             val acc = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
-            ageMillis(loc) <= 2 * 3600_000L && acc <= MAX_ACCEPT_ACC_M
+            isValidCoordinate(loc) && ageMillis(loc) <= 2 * 3600_000L && acc <= MAX_ACCEPT_ACC_M
         }
         if (all.isEmpty()) return null
 
@@ -181,7 +190,7 @@ class WatchLocationProvider(private val context: Context) {
 
                 val next = withTimeoutOrNull(remaining) { channel.receive() } ?: break
                 val acc = if (next.hasAccuracy()) next.accuracy else Float.MAX_VALUE
-                if (ageMillis(next) > MAX_FRESH_AGE_MS || acc > MAX_ACCEPT_ACC_M) continue
+                if (!isValidCoordinate(next) || ageMillis(next) > MAX_FRESH_AGE_MS || acc > MAX_ACCEPT_ACC_M) continue
 
                 if (best == null || acc < bestAcc || (acc == bestAcc && next.time > best.time)) {
                     best = next
