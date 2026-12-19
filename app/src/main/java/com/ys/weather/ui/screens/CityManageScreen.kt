@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,9 +52,9 @@ import com.ys.weather.ui.theme.LocalWeatherAtmosphere
 
 /**
  * 原生 Wear OS 5 城市管理与实时搜索页：
- * - 调用手表原生 RemoteInput（支持语音、手写、全键盘）搜索全国任意地市/区县；
- * - 支持真实高精度 GPS 重新定位与逆地理编码；
- * - 仅展示用户自己的城市列表，彻底移除多余的“热门城市”占位列表。
+ * - 修复圆形表盘底部安全边距不足导致的末项裁剪（bottom = 72.dp + 额外底部留白）；
+ * - 支持手表原生 RemoteInput（语音/手写/键盘）实时搜索全国任意地市/区县；
+ * - 无默认「杭州」占位城市，无多余热门城市列表。
  */
 @Composable
 fun CityManageScreen(
@@ -100,7 +102,7 @@ fun CityManageScreen(
     ) {
         ScreenScaffold(
             scrollState = listState,
-            contentPadding = PaddingValues(top = 34.dp, bottom = 36.dp, start = 14.dp, end = 14.dp)
+            contentPadding = PaddingValues(top = 36.dp, bottom = 72.dp, start = 16.dp, end = 16.dp)
         ) { contentPadding ->
             TransformingLazyColumn(
                 state = listState,
@@ -197,7 +199,7 @@ fun CityManageScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
+                                .padding(horizontal = 6.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -226,7 +228,7 @@ fun CityManageScreen(
                                 containerColor = atmosphere.cardContainerElevated,
                                 contentColor = atmosphere.onSurface
                             ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -263,7 +265,7 @@ fun CityManageScreen(
                     }
                 }
 
-                // 我的已保存城市列表（无多余热门城市）
+                // 我的已保存城市列表
                 item(key = "saved_header") {
                     ListHeader(
                         modifier = Modifier
@@ -279,27 +281,39 @@ fun CityManageScreen(
                     }
                 }
 
-                items(state.savedCities, key = { "saved_${it.id}" }) { city ->
-                    val isSelected = city.id == state.selectedCity.id
-                    Card(
-                        onClick = { onSelectCity(city) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isSelected) atmosphere.cardContainerElevated else atmosphere.cardContainer,
-                            contentColor = atmosphere.onSurface
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                if (state.savedCities.isEmpty()) {
+                    item(key = "empty_cities") {
+                        Text(
+                            text = "暂未添加城市\n点击上方定位或搜索添加",
+                            fontSize = 11.sp,
+                            color = atmosphere.onSurfaceVariant.copy(alpha = 0.85f),
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp)
+                        )
+                    }
+                } else {
+                    items(state.savedCities, key = { "saved_${it.id}" }) { city ->
+                        val isSelected = city.id == state.selectedCity?.id
+                        Card(
+                            onClick = { onSelectCity(city) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isSelected) atmosphere.cardContainerElevated else atmosphere.cardContainer,
+                                contentColor = atmosphere.onSurface
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 11.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = if (city.isCurrentGps) "◎ ${city.name}" else city.name,
                                         fontSize = 13.sp,
@@ -308,43 +322,50 @@ fun CityManageScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (city.admin.isNotBlank()) {
+                                        Text(
+                                            text = city.admin,
+                                            fontSize = 10.sp,
+                                            color = atmosphere.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                                if (city.admin.isNotBlank()) {
-                                    Text(
-                                        text = city.admin,
-                                        fontSize = 10.sp,
-                                        color = atmosphere.onSurfaceVariant,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
 
-                            if (isSelected) {
-                                Text(
-                                    text = "当前",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = atmosphere.primaryAccent
-                                )
-                            } else if (state.savedCities.size > 1) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(24.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0x28FFFFFF))
-                                        .clickable { onRemoveCity(city.id) },
-                                    contentAlignment = Alignment.Center
-                                ) {
+                                Spacer(Modifier.width(6.dp))
+
+                                if (isSelected) {
                                     Text(
-                                        text = "×",
-                                        fontSize = 13.sp,
-                                        color = atmosphere.onSurfaceVariant
+                                        text = "当前",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = atmosphere.primaryAccent
                                     )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(0x2AFFFFFF))
+                                            .clickable { onRemoveCity(city.id) },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "×",
+                                            fontSize = 14.sp,
+                                            color = atmosphere.onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
+                }
+
+                // 圆形表盘额外底部安全容量垫片，确保最后一项永远完整可点且零裁剪
+                item(key = "bottom_safe_spacer") {
+                    Spacer(modifier = Modifier.height(14.dp))
                 }
             }
         }

@@ -43,7 +43,8 @@ class BarometerAltitudeComplicationService : SuspendingComplicationDataSourceSer
             sensorPressureHpa = sensorPressure,
             seaLevelPressureHpa = snap?.current?.pressureHpa,
             temperatureC = snap?.current?.temperatureC,
-            history = history
+            history = history,
+            terrainElevationMeters = snap?.elevationMeters
         )
 
         val altMeters = reading?.altitudeMeters?.roundToInt() ?: 0

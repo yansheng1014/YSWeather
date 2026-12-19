@@ -4,32 +4,39 @@ import com.ys.weather.model.AirQualityData
 import com.ys.weather.model.CurrentWeather
 import com.ys.weather.model.HourlyPoint
 import com.ys.weather.model.SunsetGlowForecast
+import java.util.Calendar
+import java.util.SimpleTimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
  * 晚霞 / 朝霞物理概率模型：
- * 依据瑞利/米氏散射规律与大气云层结构评估火烧云概率：
- * - 最佳高云量 (cloudHigh): 35%~75%（高空卷云/卷积云最易被低角度红光照亮）
- * - 适度中云量 (cloudMid): 20%~55%（增强层次感）
- * - 低云量惩罚 (cloudLow): >60% 易遮挡地平线光线，大幅降低概率
- * - 能见度 & 空气质量: 高能见度 (>12km) 且 AQI 洁净 (<90) 红光穿透距离更长
- * - 相对湿度: 35%~72% 最佳，过高易起雾发灰
+ * 依据瑞利/米氏散射规律与大气云层结构评估火烧云概率，
+ * 并严格按目标城市本地 UTC 偏移挑选日落/日出时段逐小时数据（修复跨时区错误）。
  */
 object SunsetGlowEngine {
 
     fun calculate(
         current: CurrentWeather,
         hourly: List<HourlyPoint>,
-        airQuality: AirQualityData
+        airQuality: AirQualityData,
+        utcOffsetSeconds: Int = 28800,
+        sunsetHourHint: Int = 18,
+        sunriseHourHint: Int = 6
     ): SunsetGlowForecast {
-        // 选取傍晚 (17~19点) 的逐小时数据评估今日晚霞，若无则用当前数据
-        val sunsetTarget = hourly.firstOrNull {
-            it.hourLabel.startsWith("18") || it.hourLabel.startsWith("17") || it.hourLabel.startsWith("19")
+        val cityTz = SimpleTimeZone(utcOffsetSeconds * 1000, "CITY_TZ")
+
+        fun hourOf(pt: HourlyPoint): Int {
+            val cal = Calendar.getInstance(cityTz).apply { timeInMillis = pt.epochMillis }
+            return cal.get(Calendar.HOUR_OF_DAY)
         }
-        val sunriseTarget = hourly.firstOrNull {
-            it.hourLabel.startsWith("06") || it.hourLabel.startsWith("05") || it.hourLabel.startsWith("07")
-        }
+
+        val sunsetTarget = hourly.take(28)
+            .minByOrNull { abs(hourOf(it) - sunsetHourHint) }
+            ?.takeIf { abs(hourOf(it) - sunsetHourHint) <= 2 }
+        val sunriseTarget = hourly.take(28)
+            .minByOrNull { abs(hourOf(it) - sunriseHourHint) }
+            ?.takeIf { abs(hourOf(it) - sunriseHourHint) <= 2 }
 
         val sunsetScore = if (sunsetTarget != null) {
             scoreGlow(
@@ -94,7 +101,7 @@ object SunsetGlowEngine {
         val midIdeal = (1.0 - abs(cloudMid - 38) / 55.0).coerceIn(0.0, 1.0)
         val midScore = midIdeal * 24.0
 
-        // 3. 纯净天空保底（晴空也有柔和晚霞余晖）
+        // 3. 纯净天空保底（晴空也有柔和余晖）
         val clearSkyBonus = if (cloudHigh < 15 && cloudMid < 15 && cloudLow < 15) 18.0 else 0.0
 
         // 4. 能见度 & AQI 透光得分 (0..22)

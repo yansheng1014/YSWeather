@@ -26,7 +26,12 @@ class MoonPhaseComplicationService : SuspendingComplicationDataSourceService() {
 
     override suspend fun onComplicationRequest(request: ComplicationRequest): ComplicationData? {
         val city = WeatherCacheStore(applicationContext).getSelectedCity()
-        val astro = AstronomyEngine.compute(city.latitude, city.longitude)
+        val astro = if (city != null) {
+            AstronomyEngine.compute(city.latitude, city.longitude)
+        } else {
+            // 尚无已选城市时按默认东八区中纬度计算全球近似月相（月相全球几乎一致）
+            AstronomyEngine.compute(35.0, 110.0)
+        }
         val illumPct = (astro.moonIllumination * 100).roundToInt()
         val rise = AstronomyEngine.formatMinute(astro.moonriseMinute)
 

@@ -20,6 +20,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,25 +47,25 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
-import androidx.wear.compose.foundation.lazy.itemsIndexed
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.Card
-import androidx.wear.compose.material3.CardDefaults
 import androidx.wear.compose.material3.CircularProgressIndicator
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
+import androidx.wear.compose.material3.FilledTonalButton
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
@@ -77,6 +78,8 @@ import com.ys.weather.model.AstronomyInfo
 import com.ys.weather.model.BarometerReading
 import com.ys.weather.model.DailyPoint
 import com.ys.weather.model.HourlyPoint
+import com.ys.weather.model.SmartAlertKind
+import com.ys.weather.model.SmartWeatherAlert
 import com.ys.weather.model.WeatherCategory
 import com.ys.weather.model.windDirectionChinese
 import com.ys.weather.model.windSpeedToBeaufort
@@ -87,7 +90,8 @@ import com.ys.weather.ui.components.WeatherDynamicBackground
 import com.ys.weather.ui.components.WeatherIcon
 import com.ys.weather.ui.theme.LocalWeatherAtmosphere
 import com.ys.weather.ui.theme.WeatherPalette
-import java.util.Calendar
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -97,51 +101,61 @@ import kotlin.math.sin
 
 /**
  * Wear OS 5 / Material 3 Expressive 原生一体化上下滚动天气主屏：
- * - AppScaffold + ScreenScaffold 自动在滚动时隐去顶部 TimeText，并在底端顺滑贴合 EdgeButton，零遮挡；
- * - TransformingLazyColumn + SurfaceTransformation 让卡片在圆表上下边缘自然缩放弯曲，彻底杜绝生硬裁剪；
- * - 全屏动态天空配色随真实天气与昼夜流动，搭配半透明 Material 3 质感容器卡片。
+ * - 无默认「杭州」闪现：首次未选城市时展示原生定位/选城引导；
+ * - 离线随时间自动推进：24 小时曲线、天文轨道、当前天气与首页提醒均绑定实时分钟时钟；
+ * - 全时段 × 全天气连续物理动态背景，配色与提醒胶囊浑然一体；
+ * - 晚霞去除困惑圆环，高概率时在首页单独醒目提示；
+ * - 海拔卡片并列展示「参考海拔（抓取地形）」与「实测海拔（手表气压反推）」。
  */
 @Composable
 fun MainWeatherScreen(
     state: WeatherUiState,
     onRefresh: () -> Unit,
+    onLocateCurrent: () -> Unit,
     onOpenCityManage: () -> Unit
 ) {
     val atmosphere = LocalWeatherAtmosphere.current
-    val listState = rememberTransformingLazyColumnState()
-    val transformationSpec = rememberTransformationSpec()
-
-    val snap = state.snapshot
-    val current = snap?.current
-    val today = snap?.daily?.firstOrNull()
-    val hourly = snap?.hourly.orEmpty()
-    val daily = snap?.daily.orEmpty()
-    val aqi = snap?.airQuality
-    val glow = snap?.sunsetGlow
-    val barometer = state.barometer
-
-    val nowMinute = remember {
-        Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
-    }
-    val nearSunset = abs(nowMinute - state.astronomy.sunsetMinute) <= 75
+    val current = state.snapshot?.current
+    val glow = state.snapshot?.sunsetGlow
+    val astro = state.astronomy
+    val nearSunset = astro != null && abs(state.cityMinuteOfDay - astro.sunsetMinute) <= 70
     val isSunsetGolden = nearSunset && (glow?.sunsetScore ?: 0) >= 55
 
-    val weekMin = remember(daily) { daily.minOfOrNull { it.tempMinC } ?: 0.0 }
-    val weekMax = remember(daily) { daily.maxOfOrNull { it.tempMaxC } ?: 30.0 }
-    val weekSpan = (weekMax - weekMin).coerceAtLeast(1.0)
-
     Box(modifier = Modifier.fillMaxSize()) {
-        // 全屏通透动态气象背景
         WeatherDynamicBackground(
             category = current?.category ?: WeatherCategory.CLEAR,
-            isDay = current?.isDay ?: true,
+            skyPhase = state.skyPhase,
             isSunsetGolden = isSunsetGolden,
             animate = true
         )
 
+        if (state.selectedCity == null) {
+            NoCityWelcomeScreen(
+                isLocating = state.isLocating,
+                errorHint = state.errorHint,
+                onLocateCurrent = onLocateCurrent,
+                onOpenCityManage = onOpenCityManage
+            )
+            return@Box
+        }
+
+        val listState = rememberTransformingLazyColumnState()
+        val transformationSpec = rememberTransformationSpec()
+
+        val snap = state.snapshot
+        val today = snap?.daily?.firstOrNull()
+        val hourly = snap?.hourly.orEmpty()
+        val daily = snap?.daily.orEmpty()
+        val aqi = snap?.airQuality
+        val barometer = state.barometer
+
+        val weekMin = remember(daily) { daily.minOfOrNull { it.tempMinC } ?: 0.0 }
+        val weekMax = remember(daily) { daily.maxOfOrNull { it.tempMaxC } ?: 30.0 }
+        val weekSpan = (weekMax - weekMin).coerceAtLeast(1.0)
+
         ScreenScaffold(
             scrollState = listState,
-            contentPadding = PaddingValues(top = 34.dp, bottom = 20.dp, start = 14.dp, end = 14.dp),
+            contentPadding = PaddingValues(top = 34.dp, bottom = 26.dp, start = 14.dp, end = 14.dp),
             edgeButton = {
                 EdgeButton(
                     onClick = onOpenCityManage,
@@ -161,7 +175,7 @@ fun MainWeatherScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                // 1. 顶部实时天气 Hero（完整圆表呼吸感，点击城市名可切换城市）
+                // 1. 顶部实时天气 Hero
                 item(key = "hero") {
                     HeroWeatherSection(
                         state = state,
@@ -170,42 +184,17 @@ fun MainWeatherScreen(
                     )
                 }
 
-                // 2. 智能预警紧凑毛玻璃胶囊（文字与高度严丝合缝，无多余留白）
+                // 2. 与全局主题融为一体的动态智能提醒 / 晚霞概率提示胶囊
                 if (state.smartAlert != null) {
                     item(key = "alert") {
-                        Box(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(Color(0x7A4A2816))
-                                    .border(0.75.dp, WeatherPalette.SunsetGold.copy(alpha = 0.45f), RoundedCornerShape(50))
-                                    .clickable(onClick = onRefresh)
-                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(WeatherPalette.SunsetGold)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = state.smartAlert.label,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = WeatherPalette.SunsetGold
-                                )
-                            }
-                        }
+                        HarmonizedAlertPill(
+                            alert = state.smartAlert,
+                            onClick = onRefresh
+                        )
                     }
                 }
 
-                // 3. 24 小时可手指直接拖动折线图卡片
+                // 3. 24 小时可手指拖动曲线（实时随分钟推进，含极值与跨日标记）
                 if (hourly.isNotEmpty()) {
                     item(key = "hourly_header") {
                         ListHeader(
@@ -214,26 +203,25 @@ fun MainWeatherScreen(
                                 .transformedHeight(this, transformationSpec),
                             transformation = SurfaceTransformation(transformationSpec)
                         ) {
-                            Text(
-                                text = "24 小时预报",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = atmosphere.onSurfaceVariant
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (snap?.isProjectedFromCache == true) "24 小时 · 离线推演" else "24 小时预报",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = atmosphere.onSurfaceVariant
+                                )
+                            }
                         }
                     }
 
                     item(key = "hourly_chart") {
-                        Card(
-                            onClick = {},
-                            enabled = false,
+                        WeatherGlassPanel(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = CardDefaults.cardColors(
-                                containerColor = atmosphere.cardContainer,
-                                contentColor = atmosphere.onSurface
-                            ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             InteractiveHourlyCurveContent(hourly = hourly)
@@ -241,7 +229,7 @@ fun MainWeatherScreen(
                     }
                 }
 
-                // 4. 未来 7 日预报：合并为单个通透圆角玻璃卡片，行间极细分割线，紧凑精致无空洞
+                // 4. 未来 7 日预报（单个通透圆角玻璃卡片）
                 if (daily.isNotEmpty()) {
                     item(key = "daily_header") {
                         ListHeader(
@@ -259,85 +247,74 @@ fun MainWeatherScreen(
                     }
 
                     item(key = "daily_unified_card") {
-                        Card(
-                            onClick = {},
-                            enabled = false,
+                        WeatherGlassPanel(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .transformedHeight(this, transformationSpec),
-                            transformation = SurfaceTransformation(transformationSpec),
-                            colors = CardDefaults.cardColors(
-                                containerColor = atmosphere.cardContainer,
-                                contentColor = atmosphere.onSurface
-                            ),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
                         ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                daily.forEachIndexed { index, day ->
-                                    val startFrac = ((day.tempMinC - weekMin) / weekSpan).toFloat().coerceIn(0f, 1f)
-                                    val endFrac = ((day.tempMaxC - weekMin) / weekSpan).toFloat().coerceIn(startFrac + 0.10f, 1f)
-                                    val currentDotFrac = if (index == 0 && current != null) {
-                                        ((current.temperatureC - weekMin) / weekSpan).toFloat().coerceIn(startFrac, endFrac)
-                                    } else {
-                                        null
-                                    }
-                                    DailyForecastRow(
-                                        day = day,
-                                        isToday = index == 0,
-                                        startFrac = startFrac,
-                                        endFrac = endFrac,
-                                        currentDotFrac = currentDotFrac
+                            daily.forEachIndexed { index, day ->
+                                val startFrac = ((day.tempMinC - weekMin) / weekSpan).toFloat().coerceIn(0f, 1f)
+                                val endFrac = ((day.tempMaxC - weekMin) / weekSpan).toFloat().coerceIn(startFrac + 0.10f, 1f)
+                                val currentDotFrac = if (index == 0 && current != null) {
+                                    ((current.temperatureC - weekMin) / weekSpan).toFloat().coerceIn(startFrac, endFrac)
+                                } else {
+                                    null
+                                }
+                                DailyForecastRow(
+                                    day = day,
+                                    isToday = index == 0,
+                                    startFrac = startFrac,
+                                    endFrac = endFrac,
+                                    currentDotFrac = currentDotFrac
+                                )
+                                if (index < daily.lastIndex) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 5.dp)
+                                            .height(0.6.dp)
+                                            .background(Color(0x1EFFFFFF))
                                     )
-                                    if (index < daily.lastIndex) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(vertical = 5.dp)
-                                                .height(0.6.dp)
-                                                .background(Color(0x1EFFFFFF))
-                                        )
-                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // 5. 日月天象（可拖动太阳/月亮轨迹 + 3D 月相圆盘）
-                item(key = "astro_header") {
-                    ListHeader(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec)
-                    ) {
-                        Text(
-                            text = "日月天象",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = atmosphere.onSurfaceVariant
-                        )
+                // 5. 日月天象（绑定全局实时分钟时钟，绝不冻结！）
+                if (astro != null) {
+                    item(key = "astro_header") {
+                        ListHeader(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            transformation = SurfaceTransformation(transformationSpec)
+                        ) {
+                            Text(
+                                text = "日月天象",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = atmosphere.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    item(key = "astro_card") {
+                        WeatherGlassPanel(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
+                        ) {
+                            AstronomyCardContent(
+                                astronomy = astro,
+                                nowMinute = state.cityMinuteOfDay
+                            )
+                        }
                     }
                 }
 
-                item(key = "astro_card") {
-                    Card(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = atmosphere.cardContainer,
-                            contentColor = atmosphere.onSurface
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
-                    ) {
-                        AstronomyCardContent(astronomy = state.astronomy)
-                    }
-                }
-
-                // 6. 气象指标与手表传感（晚霞 + 气压海拔 + 空气质量 + UV + 湿度/能见度 + 风向罗盘）
+                // 6. 气象详情与手表硬件传感
                 item(key = "metrics_header") {
                     ListHeader(
                         modifier = Modifier
@@ -353,107 +330,44 @@ fun MainWeatherScreen(
                     }
                 }
 
-                // 6.1 晚霞 & 朝霞
-                item(key = "sunset_glow") {
-                    val glowProgress by animateFloatAsState(
-                        targetValue = (glow?.sunsetScore ?: 0) / 100f,
-                        animationSpec = tween(750, easing = FastOutSlowInEasing),
-                        label = "glow_arc"
-                    )
-                    Card(
-                        onClick = {},
-                        enabled = false,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color(0x5E381D2E),
-                            contentColor = atmosphere.onSurface
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(42.dp)) {
-                                Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val sw = 4.dp.toPx()
-                                    val inset = sw / 2f
-                                    drawArc(
-                                        color = Color(0x30FFFFFF),
-                                        startAngle = 0f,
-                                        sweepAngle = 360f,
-                                        useCenter = false,
-                                        topLeft = Offset(inset, inset),
-                                        size = Size(size.width - sw, size.height - sw),
-                                        style = Stroke(width = sw, cap = StrokeCap.Round)
-                                    )
-                                    drawArc(
-                                        brush = Brush.sweepGradient(
-                                            listOf(WeatherPalette.SunsetGold, WeatherPalette.SunsetCoral, Color(0xFFE8729A))
-                                        ),
-                                        startAngle = -90f,
-                                        sweepAngle = 360f * glowProgress,
-                                        useCenter = false,
-                                        topLeft = Offset(inset, inset),
-                                        size = Size(size.width - sw, size.height - sw),
-                                        style = Stroke(width = sw, cap = StrokeCap.Round)
-                                    )
-                                }
-                                Text(
-                                    text = "${glow?.sunsetScore ?: "--"}%",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFFFE5D4)
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            Column {
-                                Text(
-                                    text = "晚霞 · ${glow?.sunsetGrade ?: "--"}",
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = WeatherPalette.SunsetCoral
-                                )
-                                Text(
-                                    text = "高云 ${glow?.highCloudPercent ?: "--"}% · 能见度 ${glow?.visibilityKm?.roundToInt() ?: "--"}km",
-                                    fontSize = 10.sp,
-                                    color = atmosphere.onSurfaceVariant
-                                )
-                                Text(
-                                    text = "朝霞 ${glow?.sunriseScore ?: "--"}% (${glow?.sunriseGrade ?: "--"})",
-                                    fontSize = 10.sp,
-                                    color = WeatherPalette.SunsetGold
-                                )
-                            }
-                        }
+                // 6.1 朝晚霞展望（移除困惑圆环，改为清晰概率条 + 观赏条件）
+                if (glow != null) {
+                    item(key = "sunset_glow") {
+                        SunsetGlowDetailCard(
+                            sunsetScore = glow.sunsetScore,
+                            sunsetGrade = glow.sunsetGrade,
+                            sunriseScore = glow.sunriseScore,
+                            sunriseGrade = glow.sunriseGrade,
+                            highCloudPercent = glow.highCloudPercent,
+                            visibilityKm = glow.visibilityKm,
+                            windowText = astro?.let {
+                                "${AstronomyEngine.formatMinute(it.goldenHourStartMinute)}–${AstronomyEngine.formatMinute(it.sunsetMinute)}"
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .transformedHeight(this, transformationSpec)
+                        )
                     }
                 }
 
-                // 6.2 手表硬件气压反推海拔与变天预警
+                // 6.2 海拔对比卡片（抓取参考地形海拔 vs 手表气压反推海拔）
                 item(key = "barometer") {
                     BarometerAltitudeCard(
                         barometer = barometer,
                         fallbackPressureHpa = current?.pressureHpa,
+                        surfacePressureHpa = current?.surfacePressureHpa,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec)
+                            .transformedHeight(this, transformationSpec)
                     )
                 }
 
                 // 6.3 空气质量 & 紫外线
                 item(key = "aqi_uv") {
-                    Card(
-                        onClick = {},
-                        enabled = false,
+                    WeatherGlassPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = atmosphere.cardContainer,
-                            contentColor = atmosphere.onSurface
-                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         val aqiColor = when {
@@ -491,7 +405,7 @@ fun MainWeatherScreen(
                                 title = "紫外线",
                                 value = "${uv.roundToInt()} $uvLevel",
                                 sub = "云量 ${current?.cloudCoverPercent ?: "--"}%",
-                                accent = WeatherPalette.SunsetGold,
+                                accent = atmosphere.primaryAccent,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -500,17 +414,10 @@ fun MainWeatherScreen(
 
                 // 6.4 湿度露点 & 能见度降水
                 item(key = "humidity_vis") {
-                    Card(
-                        onClick = {},
-                        enabled = false,
+                    WeatherGlassPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = atmosphere.cardContainer,
-                            contentColor = atmosphere.onSurface
-                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -536,26 +443,19 @@ fun MainWeatherScreen(
                                 title = "能见度",
                                 value = current?.let { "${it.visibilityKm.roundToInt()} km" } ?: "--",
                                 sub = current?.let { "降水 ${String.format(Locale.US, "%.1f", it.precipitationMm)}mm" } ?: "--",
-                                accent = atmosphere.primaryAccent,
+                                accent = atmosphere.secondaryAccent,
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
                 }
 
-                // 6.5 风向罗盘
+                // 6.5 风向罗盘 & 阵风
                 item(key = "wind") {
-                    Card(
-                        onClick = {},
-                        enabled = false,
+                    WeatherGlassPanel(
                         modifier = Modifier
                             .fillMaxWidth()
                             .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = CardDefaults.cardColors(
-                            containerColor = atmosphere.cardContainer,
-                            contentColor = atmosphere.onSurface
-                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -572,9 +472,10 @@ fun MainWeatherScreen(
                                 )
                                 Text(
                                     text = current?.let {
-                                        "${windSpeedToBeaufort(it.windSpeedKmh)}级 · ${it.windSpeedKmh.roundToInt()} km/h"
+                                        val gust = it.windGustsKmh?.let { g -> " · 阵风${g.roundToInt()}" }.orEmpty()
+                                        "${windSpeedToBeaufort(it.windSpeedKmh)}级 ${it.windSpeedKmh.roundToInt()}km/h$gust"
                                     } ?: "--",
-                                    fontSize = 10.5.sp,
+                                    fontSize = 10.sp,
                                     color = atmosphere.onSurfaceVariant
                                 )
                             }
@@ -586,29 +487,185 @@ fun MainWeatherScreen(
                     }
                 }
 
-                // 7. 底部快捷刷新按钮
-                item(key = "refresh_btn") {
-                    Button(
-                        onClick = onRefresh,
+                // 7. 精简多数据源页脚（点击即可刷新，移除与 EdgeButton 重叠的冗余大按钮）
+                item(key = "source_footer") {
+                    val timeStr = remember(snap?.updatedAtMillis, state.nowMillis) {
+                        formatRelativeUpdate(snap?.updatedAtMillis, state.nowMillis)
+                    }
+                    val sourceText = snap?.dataSourceLabel ?: "等待同步"
+                    val hfTime = snap?.huafengObs?.obsTime?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
-                        transformation = SurfaceTransformation(transformationSpec),
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = atmosphere.cardContainerElevated,
-                            contentColor = atmosphere.onSurface
-                        )
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(onClick = onRefresh)
+                            .padding(vertical = 8.dp, horizontal = 6.dp)
                     ) {
-                        Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = if (state.isRefreshing) "正在同步气象数据…" else "立即刷新数据",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                        Text(
+                            text = if (state.isRefreshing) "正在同步气象数据…" else "$sourceText$hfTime",
+                            fontSize = 10.sp,
+                            color = atmosphere.onSurfaceVariant.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (state.isOffline && snap != null) {
+                                "$timeStr · 离线推演中 · 点击刷新"
+                            } else {
+                                "$timeStr · 点击刷新"
+                            },
+                            fontSize = 9.5.sp,
+                            color = atmosphere.primaryAccent.copy(alpha = 0.90f)
+                        )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun NoCityWelcomeScreen(
+    isLocating: Boolean,
+    errorHint: String?,
+    onLocateCurrent: () -> Unit,
+    onOpenCityManage: () -> Unit
+) {
+    val atmosphere = LocalWeatherAtmosphere.current
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 24.dp, vertical = 32.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        WeatherIcon(
+            category = WeatherCategory.PARTLY_CLOUDY,
+            isDay = true,
+            size = 44.dp,
+            animated = true
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = "云晴天气",
+            fontSize = 17.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = atmosphere.onSurface
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = errorHint ?: "首次使用请定位或添加城市",
+            fontSize = 11.sp,
+            color = atmosphere.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(14.dp))
+        Button(
+            onClick = onLocateCurrent,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = atmosphere.primaryAccent,
+                contentColor = Color(0xFF0A1D36)
+            )
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (isLocating) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(13.dp),
+                        strokeWidth = 1.8.dp
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("正在定位…", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                } else {
+                    Text("◎ 定位当前城市", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        FilledTonalButton(
+            onClick = onOpenCityManage,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.filledTonalButtonColors(
+                containerColor = atmosphere.cardContainerElevated,
+                contentColor = atmosphere.onSurface
+            )
+        ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text("手动搜索城市", fontSize = 12.sp)
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeatherGlassPanel(
+    modifier: Modifier = Modifier,
+    contentPadding: PaddingValues = PaddingValues(12.dp),
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val atmosphere = LocalWeatherAtmosphere.current
+    val shape = RoundedCornerShape(22.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(atmosphere.cardContainer)
+            .border(0.75.dp, atmosphere.cardBorder, shape)
+            .padding(contentPadding),
+        content = content
+    )
+}
+
+@Composable
+private fun HarmonizedAlertPill(
+    alert: SmartWeatherAlert,
+    onClick: () -> Unit
+) {
+    val atmosphere = LocalWeatherAtmosphere.current
+    val isGlow = alert.kind == SmartAlertKind.SUNSET_GLOW || alert.kind == SmartAlertKind.SUNRISE_GLOW
+    val dotColor = when {
+        isGlow -> WeatherPalette.SunsetCoral
+        alert.isWarning -> atmosphere.primaryAccent
+        else -> atmosphere.secondaryAccent
+    }
+    val bgColor = if (isGlow) Color(0x5A3F2536) else atmosphere.alertBg
+    val borderColor = if (isGlow) WeatherPalette.SunsetCoral.copy(alpha = 0.50f) else atmosphere.alertBorder
+    val textColor = if (isGlow) Color(0xFFFFE5D4) else atmosphere.alertContent
+
+    Box(
+        modifier = Modifier.fillMaxWidth(),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+            modifier = Modifier
+                .clip(RoundedCornerShape(50))
+                .background(bgColor)
+                .border(0.75.dp, borderColor, RoundedCornerShape(50))
+                .clickable(onClick = onClick)
+                .padding(horizontal = 13.dp, vertical = 6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = alert.label,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium,
+                color = textColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -620,6 +677,7 @@ private fun HeroWeatherSection(
     onRefresh: () -> Unit
 ) {
     val atmosphere = LocalWeatherAtmosphere.current
+    val city = state.selectedCity ?: return
     val snap = state.snapshot
     val current = snap?.current
     val today = snap?.daily?.firstOrNull()
@@ -627,10 +685,9 @@ private fun HeroWeatherSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 14.dp),
+            .padding(top = 6.dp, bottom = 12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // 城市标题（点击进入城市管理）
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -644,12 +701,12 @@ private fun HeroWeatherSection(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(WeatherPalette.SunsetGold)
+                        .background(atmosphere.primaryAccent)
                 )
                 Spacer(Modifier.width(5.dp))
             }
             Text(
-                text = if (state.selectedCity.isCurrentGps) "◎ ${state.selectedCity.name}" else state.selectedCity.name,
+                text = if (city.isCurrentGps) "◎ ${city.name}" else city.name,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = atmosphere.onSurface,
@@ -665,9 +722,9 @@ private fun HeroWeatherSection(
             }
         }
 
-        if (state.selectedCity.admin.isNotBlank()) {
+        if (city.admin.isNotBlank()) {
             Text(
-                text = state.selectedCity.admin,
+                text = city.admin,
                 fontSize = 10.sp,
                 color = atmosphere.onSurfaceVariant.copy(alpha = 0.85f),
                 maxLines = 1,
@@ -677,7 +734,6 @@ private fun HeroWeatherSection(
 
         Spacer(Modifier.height(10.dp))
 
-        // 主视觉：3D 高清天气图标 + 超大温度（点击可手动刷新）
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
@@ -689,7 +745,7 @@ private fun HeroWeatherSection(
             WeatherIcon(
                 category = current?.category ?: WeatherCategory.PARTLY_CLOUDY,
                 isDay = current?.isDay ?: true,
-                size = 48.dp,
+                size = 46.dp,
                 animated = true
             )
             Spacer(Modifier.width(8.dp))
@@ -714,12 +770,11 @@ private fun HeroWeatherSection(
 
         Spacer(Modifier.height(4.dp))
 
-        // 天气状态与体感
         Text(
             text = if (current != null) {
                 "${current.label} · 体感 ${current.apparentTempC.roundToInt()}°"
             } else {
-                "正在获取实时气象…"
+                state.errorHint ?: "正在同步气象数据…"
             },
             fontSize = 13.sp,
             fontWeight = FontWeight.Medium,
@@ -738,14 +793,100 @@ private fun HeroWeatherSection(
 }
 
 /**
- * 24 小时全景可拖动温度折线 + 降水柱：
- * 无多余按钮，手指直接在曲线上左右滑动或点按即可丝滑定位任意整点并伴随微震反馈。
+ * 朝晚霞详情卡片：去除令人困惑的圆环百分比，改为清晰直白的横向概率条 + 观赏时段 + 云层/能见度说明
+ */
+@Composable
+private fun SunsetGlowDetailCard(
+    sunsetScore: Int,
+    sunsetGrade: String,
+    sunriseScore: Int,
+    sunriseGrade: String,
+    highCloudPercent: Int,
+    visibilityKm: Double,
+    windowText: String?,
+    modifier: Modifier = Modifier
+) {
+    val atmosphere = LocalWeatherAtmosphere.current
+    val glowProgress by animateFloatAsState(
+        targetValue = (sunsetScore / 100f).coerceIn(0f, 1f),
+        animationSpec = tween(750, easing = FastOutSlowInEasing),
+        label = "glow_bar"
+    )
+    WeatherGlassPanel(
+        modifier = modifier,
+        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 11.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "晚霞概率 · $sunsetGrade",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = WeatherPalette.SunsetCoral
+            )
+            Text(
+                text = "$sunsetScore%",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color(0xFFFFE5D0)
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        //  sleek 横向霞光渐变概率条
+        Canvas(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+        ) {
+            val r = CornerRadius(size.height / 2f, size.height / 2f)
+            drawRoundRect(color = Color(0x2EFFFFFF), cornerRadius = r)
+            val w = (size.width * glowProgress).coerceAtLeast(size.height)
+            drawRoundRect(
+                brush = Brush.horizontalGradient(
+                    listOf(Color(0xFF9C7AD6), WeatherPalette.SunsetCoral, WeatherPalette.SunsetGold)
+                ),
+                size = Size(w, size.height),
+                cornerRadius = r
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+
+        val condText = buildString {
+            append("高云 ${highCloudPercent}% · 能见度 ${visibilityKm.roundToInt()}km")
+            if (windowText != null) append(" · $windowText")
+        }
+        Text(
+            text = condText,
+            fontSize = 9.5.sp,
+            color = atmosphere.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = "次日朝霞 $sunriseScore% ($sunriseGrade)",
+            fontSize = 9.5.sp,
+            color = WeatherPalette.SunsetGold.copy(alpha = 0.90f)
+        )
+    }
+}
+
+/**
+ * 24 小时全景可拖动温度折线：
+ * - 自动跟随全局分钟时钟推进（无网也同步前进）；
+ * - 显示区间高低温极值与「明日」跨日虚线分割。
  */
 @Composable
 private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
     val atmosphere = LocalWeatherAtmosphere.current
     val haptic = LocalHapticFeedback.current
-    var selectedIdx by remember(hourly) { mutableIntStateOf(0) }
+    var selectedIdx by remember(hourly.firstOrNull()?.epochMillis) { mutableIntStateOf(0) }
     val safeIdx = selectedIdx.coerceIn(0, (hourly.size - 1).coerceAtLeast(0))
     val selected = hourly[safeIdx]
 
@@ -755,8 +896,11 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
         label = "hourly_scrub"
     )
 
+    val minT = remember(hourly) { hourly.minOfOrNull { it.temperatureC } ?: 0.0 }
+    val maxT = remember(hourly) { hourly.maxOfOrNull { it.temperatureC } ?: 0.0 }
+    val boundaryIdx = remember(hourly) { hourly.indexOfFirst { it.isDayBoundary } }
+
     Column(modifier = Modifier.fillMaxWidth()) {
-        // 顶部实时选中时刻读数（纯信息展示，非多余按钮）
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -769,35 +913,54 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
                     size = 20.dp,
                     animated = false
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = if (safeIdx == 0) "现在" else selected.hourLabel,
-                    fontSize = 12.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = atmosphere.onSurface
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = "${selected.temperatureC.roundToInt()}°",
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
-                    color = WeatherPalette.SunsetGold
+                    color = atmosphere.primaryAccent
                 )
             }
             Text(
                 text = "降水${selected.precipitationProb}% · ${windSpeedToBeaufort(selected.windSpeedKmh)}级",
-                fontSize = 10.sp,
+                fontSize = 9.5.sp,
                 color = atmosphere.onSurfaceVariant
             )
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(4.dp))
 
-        // 可直接手指拖动的 24 小时完整曲线与降水概率柱
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "高 ${maxT.roundToInt()}° / 低 ${minT.roundToInt()}°",
+                fontSize = 9.sp,
+                color = atmosphere.onSurfaceVariant.copy(alpha = 0.78f)
+            )
+            if (boundaryIdx in 1 until hourly.size) {
+                Text(
+                    text = "┆ 明日",
+                    fontSize = 9.sp,
+                    color = atmosphere.secondaryAccent.copy(alpha = 0.85f)
+                )
+            }
+        }
+
+        Spacer(Modifier.height(4.dp))
+
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(82.dp)
+                .height(78.dp)
                 .pointerInput(hourly) {
                     detectTapGestures { pos ->
                         val pad = 8.dp.toPx()
@@ -829,8 +992,6 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
             val usableW = (size.width - padX * 2f).coerceAtLeast(1f)
             val h = size.height
 
-            val minT = hourly.minOf { it.temperatureC }
-            val maxT = hourly.maxOf { it.temperatureC }
             val span = (maxT - minT).coerceAtLeast(3.0)
             val midT = (minT + maxT) / 2.0
             val adjMin = midT - span / 2.0
@@ -847,14 +1008,26 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
                 Offset(x, y)
             }
 
+            // 跨日虚线分割线
+            if (boundaryIdx in 1 until coords.size) {
+                val bx = coords[boundaryIdx].x
+                drawLine(
+                    color = atmosphere.secondaryAccent.copy(alpha = 0.45f),
+                    start = Offset(bx, topY * 0.3f),
+                    end = Offset(bx, barBottomY),
+                    strokeWidth = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                )
+            }
+
             // 降水概率细柱
-            val barW = (stepX * 0.56f).coerceIn(2.dp.toPx(), 5.5.dp.toPx())
+            val barW = (stepX * 0.54f).coerceIn(2.dp.toPx(), 5.5.dp.toPx())
             hourly.forEachIndexed { i, pt ->
                 if (pt.precipitationProb > 0) {
-                    val barH = (pt.precipitationProb / 100f) * (h * 0.30f)
-                    val isNear = abs(i - safeIdx) == 0
+                    val barH = (pt.precipitationProb / 100f) * (h * 0.28f)
+                    val isNear = i == safeIdx
                     drawRoundRect(
-                        color = WeatherPalette.RainBlue.copy(alpha = if (isNear) 0.85f else 0.34f),
+                        color = WeatherPalette.RainBlue.copy(alpha = if (isNear) 0.85f else 0.32f),
                         topLeft = Offset(coords[i].x - barW / 2f, barBottomY - barH),
                         size = Size(barW, barH),
                         cornerRadius = CornerRadius(barW / 2f, barW / 2f)
@@ -883,7 +1056,7 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
             drawPath(
                 path = fillPath,
                 brush = Brush.verticalGradient(
-                    colors = listOf(atmosphere.primaryAccent.copy(alpha = 0.28f), Color.Transparent),
+                    colors = listOf(atmosphere.primaryAccent.copy(alpha = 0.26f), Color.Transparent),
                     startY = topY,
                     endY = barBottomY
                 )
@@ -892,7 +1065,7 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
             drawPath(
                 path = linePath,
                 brush = Brush.horizontalGradient(
-                    listOf(Color(0xFF7CC8FF), Color(0xFFB5E4FF), WeatherPalette.SunsetGold)
+                    listOf(Color(0xFF7CC8FF), atmosphere.primaryAccent, WeatherPalette.SunsetGold)
                 ),
                 style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
             )
@@ -906,18 +1079,18 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
             val curY = coords[i0].y + (coords[i1].y - coords[i0].y) * frac
 
             drawLine(
-                color = Color(0x55FFFFFF),
+                color = Color(0x50FFFFFF),
                 start = Offset(curX, topY * 0.5f),
                 end = Offset(curX, barBottomY),
                 strokeWidth = 1.dp.toPx()
             )
             drawCircle(
-                color = WeatherPalette.SunsetGold.copy(alpha = 0.35f),
-                radius = 7.5.dp.toPx(),
+                color = atmosphere.primaryAccent.copy(alpha = 0.35f),
+                radius = 7.dp.toPx(),
                 center = Offset(curX, curY)
             )
             drawCircle(
-                color = WeatherPalette.SunsetGold,
+                color = atmosphere.primaryAccent,
                 radius = 3.8.dp.toPx(),
                 center = Offset(curX, curY)
             )
@@ -930,7 +1103,6 @@ private fun InteractiveHourlyCurveContent(hourly: List<HourlyPoint>) {
 
         Spacer(Modifier.height(4.dp))
 
-        // 4 个宽松对齐的时间刻度（安全内缩，绝不被圆表裁切）
         val tickIndices = remember(hourly.size) {
             val last = (hourly.size - 1).coerceAtLeast(0)
             listOf(0, last / 3, (last * 2) / 3, last).distinct()
@@ -994,7 +1166,7 @@ private fun DailyForecastRow(
             val h = size.height
             val r = CornerRadius(h / 2f, h / 2f)
             drawRoundRect(
-                color = Color(0x33FFFFFF),
+                color = Color(0x30FFFFFF),
                 cornerRadius = r
             )
             val x0 = size.width * startFrac
@@ -1016,7 +1188,7 @@ private fun DailyForecastRow(
                 )
                 drawCircle(
                     color = Color.White,
-                    radius = h * 0.46f,
+                    radius = h * 0.45f,
                     center = Offset(dotX, h / 2f)
                 )
             }
@@ -1024,19 +1196,20 @@ private fun DailyForecastRow(
         Spacer(Modifier.width(6.dp))
         Text(
             text = "${day.tempMaxC.roundToInt()}°",
-            fontSize = 11.5.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
-            color = atmosphere.onSurface
+            color = atmosphere.onSurface,
+            modifier = Modifier.width(26.dp)
         )
     }
 }
 
 @Composable
-private fun AstronomyCardContent(astronomy: AstronomyInfo) {
+private fun AstronomyCardContent(
+    astronomy: AstronomyInfo,
+    nowMinute: Int
+) {
     val atmosphere = LocalWeatherAtmosphere.current
-    val nowMinute = remember {
-        Calendar.getInstance().let { it.get(Calendar.HOUR_OF_DAY) * 60 + it.get(Calendar.MINUTE) }
-    }
     var scrubbedMinute by remember { mutableStateOf<Int?>(null) }
     val targetMinute = scrubbedMinute ?: nowMinute
     val smoothMinute by animateFloatAsState(
@@ -1063,7 +1236,7 @@ private fun AstronomyCardContent(astronomy: AstronomyInfo) {
                     "拖动预览"
                 },
                 fontSize = 9.5.sp,
-                color = if (scrubbedMinute != null) atmosphere.primaryAccent else atmosphere.onSurfaceVariant.copy(alpha = 0.75f),
+                color = if (scrubbedMinute != null) atmosphere.primaryAccent else atmosphere.onSurfaceVariant.copy(alpha = 0.78f),
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
                     .clickable(enabled = scrubbedMinute != null) { scrubbedMinute = null }
@@ -1118,64 +1291,102 @@ private fun AstronomyCardContent(astronomy: AstronomyInfo) {
     }
 }
 
+/**
+ * 海拔对比卡片：
+ * 明确同时展示「抓取海拔（接口参考地形）」与「实测海拔（手表气压计反推）」及实时气压与 3 小时趋势。
+ */
 @Composable
 private fun BarometerAltitudeCard(
     barometer: BarometerReading?,
     fallbackPressureHpa: Double?,
-    modifier: Modifier,
-    transformation: SurfaceTransformation
+    surfacePressureHpa: Double?,
+    modifier: Modifier = Modifier
 ) {
     val atmosphere = LocalWeatherAtmosphere.current
     val accent = if (barometer?.isStormRisk == true) WeatherPalette.AqiPoor else WeatherPalette.AltitudeLavender
-    Card(
-        onClick = {},
-        enabled = false,
+    val terrainAlt = barometer?.terrainElevationMeters
+    val inferredAlt = barometer?.takeIf { it.isFromHardwareSensor }?.altitudeMeters
+
+    WeatherGlassPanel(
         modifier = modifier,
-        transformation = transformation,
-        colors = CardDefaults.cardColors(
-            containerColor = atmosphere.cardContainer,
-            contentColor = atmosphere.onSurface
-        ),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (barometer?.isFromHardwareSensor == true) "实测海拔 (QNH校准)" else "气压海拔",
-                    fontSize = 10.sp,
-                    color = atmosphere.onSurfaceVariant
-                )
-                Text(
-                    text = barometer?.let { "${it.altitudeMeters.roundToInt()} m" } ?: "-- m",
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = accent
-                )
-                Text(
-                    text = barometer?.trendLabel ?: "等待气压计",
-                    fontSize = 10.sp,
-                    color = if (barometer?.isStormRisk == true) WeatherPalette.SunsetGold else atmosphere.onSurfaceVariant
-                )
-            }
-            Column(horizontalAlignment = Alignment.End) {
-                Text(
-                    text = barometer?.let { String.format(Locale.US, "%.1f", it.sensorPressureHpa) }
-                        ?: fallbackPressureHpa?.roundToInt()?.toString()
-                        ?: "--",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = atmosphere.onSurface
-                )
-                Text(
-                    text = "hPa",
+                    text = "参考海拔 (抓取)",
                     fontSize = 9.5.sp,
                     color = atmosphere.onSurfaceVariant
                 )
+                Text(
+                    text = terrainAlt?.let { "${it.roundToInt()} m" } ?: "-- m",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = atmosphere.onSurface
+                )
             }
+            Box(
+                modifier = Modifier
+                    .padding(horizontal = 8.dp)
+                    .width(1.dp)
+                    .height(32.dp)
+                    .background(Color(0x26FFFFFF))
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "实测海拔 (反推)",
+                    fontSize = 9.5.sp,
+                    color = atmosphere.onSurfaceVariant
+                )
+                Text(
+                    text = inferredAlt?.let { "${it.roundToInt()} m" }
+                        ?: if (barometer != null && !barometer.isFromHardwareSensor) "无气压计" else "-- m",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = accent
+                )
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.6.dp)
+                .background(Color(0x1EFFFFFF))
+        )
+        Spacer(Modifier.height(5.dp))
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val pressStr = barometer?.let { String.format(Locale.US, "%.1f hPa", it.sensorPressureHpa) }
+                ?: surfacePressureHpa?.let { String.format(Locale.US, "%.1f hPa", it) }
+                ?: fallbackPressureHpa?.let { "${it.roundToInt()} hPa" }
+                ?: "-- hPa"
+            Text(
+                text = pressStr,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                color = atmosphere.onSurface
+            )
+            val diffText = barometer?.elevationDiffMeters?.let { d ->
+                val sign = if (d >= 0) "+" else ""
+                " · 差${sign}${d.roundToInt()}m"
+            }.orEmpty()
+            Text(
+                text = (barometer?.trendLabel ?: "等待气压计") + diffText,
+                fontSize = 9.5.sp,
+                color = if (barometer?.isStormRisk == true) WeatherPalette.SunsetGold else atmosphere.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1230,7 +1441,6 @@ private fun WindCompassDial(
             center = c,
             style = Stroke(width = 1.4.dp.toPx())
         )
-        // 四方位刻度
         for (i in 0 until 4) {
             val a = (i * PI / 2.0).toFloat()
             val p0 = Offset(c.x + cos(a) * r * 0.82f, c.y + sin(a) * r * 0.82f)
@@ -1254,5 +1464,16 @@ private fun WindCompassDial(
             cap = StrokeCap.Round
         )
         drawCircle(color = WeatherPalette.SunsetCoral, radius = 2.6.dp.toPx(), center = tip)
+    }
+}
+
+private fun formatRelativeUpdate(updatedAtMillis: Long?, nowMillis: Long): String {
+    if (updatedAtMillis == null || updatedAtMillis <= 0L) return "尚未同步"
+    val diffMin = ((nowMillis - updatedAtMillis) / 60_000L).coerceAtLeast(0L)
+    return when {
+        diffMin < 2 -> "刚刚更新"
+        diffMin < 60 -> "${diffMin} 分钟前"
+        diffMin < 24 * 60 -> "${diffMin / 60} 小时前"
+        else -> SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(updatedAtMillis))
     }
 }

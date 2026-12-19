@@ -24,7 +24,8 @@ class WeatherSyncWorker(
                 repo.cache.recordPressureSample(hpa)
             }
         }
-        return repo.refresh().fold(
+        val selected = repo.cache.getSelectedCity() ?: return Result.success()
+        return repo.refresh(selected).fold(
             onSuccess = { Result.success() },
             onFailure = { Result.retry() }
         )

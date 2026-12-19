@@ -6,7 +6,6 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.ys.weather.model.CityCatalog
 import com.ys.weather.model.CityLocation
 import com.ys.weather.model.PressureSample
 import com.ys.weather.model.WeatherSnapshot
@@ -20,6 +19,12 @@ private val Context.weatherDataStore: DataStore<Preferences> by preferencesDataS
     name = "ys_weather_cache"
 )
 
+/**
+ * 本地持久化存储（彻底移除任何默认「杭州」硬编码兜底）：
+ * - 未选择城市前 selectedCityFlow 返回 null，savedCitiesFlow 返回空列表；
+ * - saveSnapshot 绝不反向覆盖用户当前选中城市；
+ * - removeCity 若删除了当前选中城市，自动返回切换后的剩余首城（或 null）。
+ */
 class WeatherCacheStore(private val context: Context) {
 
     private val json = Json {
@@ -32,16 +37,16 @@ class WeatherCacheStore(private val context: Context) {
     private val keyLastSnapshot = stringPreferencesKey("last_snapshot")
     private val keyPressureHistory = stringPreferencesKey("pressure_history")
 
-    val selectedCityFlow: Flow<CityLocation> = context.weatherDataStore.data.map { prefs ->
+    val selectedCityFlow: Flow<CityLocation?> = context.weatherDataStore.data.map { prefs ->
         prefs[keySelectedCity]?.let { raw ->
             runCatching { json.decodeFromString<CityLocation>(raw) }.getOrNull()
-        } ?: CityCatalog.defaultCity
+        }
     }
 
     val savedCitiesFlow: Flow<List<CityLocation>> = context.weatherDataStore.data.map { prefs ->
         prefs[keySavedCities]?.let { raw ->
             runCatching { json.decodeFromString<List<CityLocation>>(raw) }.getOrNull()
-        }?.takeIf { it.isNotEmpty() } ?: listOf(CityCatalog.defaultCity)
+        }.orEmpty()
     }
 
     val snapshotFlow: Flow<WeatherSnapshot?> = context.weatherDataStore.data.map { prefs ->
@@ -50,17 +55,9 @@ class WeatherCacheStore(private val context: Context) {
         }
     }
 
-    suspend fun getSelectedCity(): CityLocation = selectedCityFlow.first()
+    suspend fun getSelectedCity(): CityLocation? = selectedCityFlow.first()
 
-    /**
-     * 读取已持久化的选中城市；仅在全新安装从未保存过城市时返回 null。
-     */
-    suspend fun getPersistedSelectedCity(): CityLocation? {
-        val prefs = context.weatherDataStore.data.first()
-        return prefs[keySelectedCity]?.let { raw ->
-            runCatching { json.decodeFromString<CityLocation>(raw) }.getOrNull()
-        }
-    }
+    suspend fun getPersistedSelectedCity(): CityLocation? = getSelectedCity()
 
     suspend fun getCachedSnapshot(cityId: String? = null): WeatherSnapshot? {
         val prefs = context.weatherDataStore.data.first()
@@ -73,7 +70,6 @@ class WeatherCacheStore(private val context: Context) {
         val last = prefs[keyLastSnapshot]?.let {
             runCatching { json.decodeFromString<WeatherSnapshot>(it) }.getOrNull()
         }
-        // 若指定了 cityId，绝不误用其他城市（如默认杭州）的快照覆盖当前城市
         if (cityId != null && last != null && last.city.id != cityId) {
             return null
         }
@@ -81,17 +77,22 @@ class WeatherCacheStore(private val context: Context) {
     }
 
     suspend fun saveSnapshot(snapshot: WeatherSnapshot) {
-        val encoded = json.encodeToString(snapshot.copy(isFromCache = false))
+        val encoded = json.encodeToString(snapshot.copy(isFromCache = false, isProjectedFromCache = false))
         context.weatherDataStore.edit { prefs ->
             prefs[stringPreferencesKey("snap_${snapshot.city.id}")] = encoded
             val currentSelected = prefs[keySelectedCity]?.let { raw ->
                 runCatching { json.decodeFromString<CityLocation>(raw) }.getOrNull()
             }
-            // 仅当该快照属于当前选中城市（或尚未保存选中城市）时更新 lastSnapshot，绝不反向覆盖用户已选城市
             if (currentSelected == null || currentSelected.id == snapshot.city.id) {
                 prefs[keyLastSnapshot] = encoded
                 if (currentSelected == null) {
                     prefs[keySelectedCity] = json.encodeToString(snapshot.city)
+                    val existing = prefs[keySavedCities]?.let {
+                        runCatching { json.decodeFromString<List<CityLocation>>(it) }.getOrNull()
+                    }.orEmpty()
+                    if (existing.none { it.id == snapshot.city.id }) {
+                        prefs[keySavedCities] = json.encodeToString((listOf(snapshot.city) + existing).take(10))
+                    }
                 }
             }
         }
@@ -121,22 +122,36 @@ class WeatherCacheStore(private val context: Context) {
         }
     }
 
-    suspend fun removeCity(cityId: String) {
+    /**
+     * 移除指定城市；若删掉的是当前选中城市，自动切换到剩余首城并返回它（全部清空返回 null）。
+     */
+    suspend fun removeCity(cityId: String): CityLocation? {
+        var nextSelected: CityLocation? = null
         context.weatherDataStore.edit { prefs ->
             val existing = prefs[keySavedCities]?.let {
                 runCatching { json.decodeFromString<List<CityLocation>>(it) }.getOrNull()
             }.orEmpty()
             val updated = existing.filterNot { it.id == cityId }
-            if (updated.isNotEmpty()) {
-                prefs[keySavedCities] = json.encodeToString(updated)
-                val current = prefs[keySelectedCity]?.let {
-                    runCatching { json.decodeFromString<CityLocation>(it) }.getOrNull()
+            prefs[keySavedCities] = json.encodeToString(updated)
+            prefs.remove(stringPreferencesKey("snap_$cityId"))
+
+            val current = prefs[keySelectedCity]?.let {
+                runCatching { json.decodeFromString<CityLocation>(it) }.getOrNull()
+            }
+            if (current?.id == cityId) {
+                val fallback = updated.firstOrNull()
+                nextSelected = fallback
+                if (fallback != null) {
+                    prefs[keySelectedCity] = json.encodeToString(fallback)
+                } else {
+                    prefs.remove(keySelectedCity)
+                    prefs.remove(keyLastSnapshot)
                 }
-                if (current?.id == cityId) {
-                    prefs[keySelectedCity] = json.encodeToString(updated.first())
-                }
+            } else {
+                nextSelected = current
             }
         }
+        return nextSelected
     }
 
     suspend fun getPressureHistory(): List<PressureSample> {
@@ -146,7 +161,10 @@ class WeatherCacheStore(private val context: Context) {
         }.orEmpty()
     }
 
-    suspend fun recordPressureSample(pressureHpa: Float, nowMillis: Long = System.currentTimeMillis()): List<PressureSample> {
+    suspend fun recordPressureSample(
+        pressureHpa: Float,
+        nowMillis: Long = System.currentTimeMillis()
+    ): List<PressureSample> {
         var result: List<PressureSample> = emptyList()
         context.weatherDataStore.edit { prefs ->
             val existing = prefs[keyPressureHistory]?.let { raw ->

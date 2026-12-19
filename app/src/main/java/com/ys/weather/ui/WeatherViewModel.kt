@@ -9,37 +9,58 @@ import com.ys.weather.engine.AstronomyEngine
 import com.ys.weather.engine.BarometerAltitudeEngine
 import com.ys.weather.model.AstronomyInfo
 import com.ys.weather.model.BarometerReading
-import com.ys.weather.model.CityCatalog
 import com.ys.weather.model.CityLocation
 import com.ys.weather.model.PressureSample
+import com.ys.weather.model.SkyTimePhase
 import com.ys.weather.model.SmartWeatherAlert
 import com.ys.weather.model.WeatherSnapshot
+import com.ys.weather.model.resolveSkyTimePhase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.Calendar
+import java.util.SimpleTimeZone
 
 @Immutable
 data class WeatherUiState(
+    val isStorageLoaded: Boolean = false,
     val snapshot: WeatherSnapshot? = null,
-    val selectedCity: CityLocation = CityCatalog.defaultCity,
+    val selectedCity: CityLocation? = null,
     val savedCities: List<CityLocation> = emptyList(),
-    val astronomy: AstronomyInfo = AstronomyEngine.compute(
-        CityCatalog.defaultCity.latitude,
-        CityCatalog.defaultCity.longitude
-    ),
+    val astronomy: AstronomyInfo? = null,
+    val skyPhase: SkyTimePhase = SkyTimePhase.DAY,
+    val nowMillis: Long = System.currentTimeMillis(),
+    val cityMinuteOfDay: Int = 720,
     val barometer: BarometerReading? = null,
     val smartAlert: SmartWeatherAlert? = null,
     val isRefreshing: Boolean = false,
     val isLocating: Boolean = false,
     val isOffline: Boolean = false,
+    val errorHint: String? = null,
+    val searchQuery: String = "",
+    val searchResults: List<CityLocation> = emptyList(),
+    val isSearching: Boolean = false
+)
+
+private data class BaseWeatherState(
+    val isStorageLoaded: Boolean = false,
+    val rawSnapshot: WeatherSnapshot? = null,
+    val selectedCity: CityLocation? = null,
+    val savedCities: List<CityLocation> = emptyList(),
+    val isRefreshing: Boolean = false,
+    val isLocating: Boolean = false,
+    val isOffline: Boolean = false,
+    val errorHint: String? = null,
     val searchQuery: String = "",
     val searchResults: List<CityLocation> = emptyList(),
     val isSearching: Boolean = false
@@ -49,8 +70,12 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     private val repository = WeatherRepository(application)
 
-    private val _baseState = MutableStateFlow(WeatherUiState())
+    private val _baseState = MutableStateFlow(BaseWeatherState())
     private val _pressureHistory = MutableStateFlow<List<PressureSample>>(emptyList())
+    private val _clockMillis = MutableStateFlow(System.currentTimeMillis())
+    private val _isStorageLoaded = MutableStateFlow(false)
+    val isStorageLoaded: StateFlow<Boolean> = _isStorageLoaded.asStateFlow()
+
     private val cacheReady = CompletableDeferred<Unit>()
     private var searchJob: Job? = null
 
@@ -67,17 +92,70 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     val uiState: StateFlow<WeatherUiState> = combine(
         _baseState,
         hardwarePressureFlow,
-        _pressureHistory
-    ) { base, rawPressure, history ->
+        _pressureHistory,
+        _clockMillis
+    ) { base, rawPressure, history, nowMillis ->
+        val projectedSnap = base.rawSnapshot?.projectAt(nowMillis)
+        val city = base.selectedCity ?: projectedSnap?.city
+        val utcOffsetSec = projectedSnap?.utcOffsetSeconds ?: 28800
+        val cityTz = SimpleTimeZone(utcOffsetSec * 1000, "CITY_TZ")
+        val nowCal = Calendar.getInstance(cityTz).apply { timeInMillis = nowMillis }
+        val cityMinute = nowCal.get(Calendar.HOUR_OF_DAY) * 60 + nowCal.get(Calendar.MINUTE)
+
+        val astro = city?.let {
+            AstronomyEngine.compute(
+                latitude = it.latitude,
+                longitude = it.longitude,
+                epochMillis = nowMillis,
+                timeZone = cityTz
+            )
+        }
+
+        val skyPhase = if (astro != null) {
+            resolveSkyTimePhase(
+                nowMinuteOfDay = cityMinute,
+                astronomy = astro,
+                isDayFallback = projectedSnap?.current?.isDay ?: true
+            )
+        } else {
+            if (nowCal.get(Calendar.HOUR_OF_DAY) in 6..18) SkyTimePhase.DAY else SkyTimePhase.NIGHT
+        }
+
         val sensorHpa = rawPressure.takeUnless { it.isNaN() }
         val reading = BarometerAltitudeEngine.compute(
             sensorPressureHpa = sensorHpa,
-            seaLevelPressureHpa = base.snapshot?.current?.pressureHpa,
-            temperatureC = base.snapshot?.current?.temperatureC,
-            history = history
+            seaLevelPressureHpa = projectedSnap?.current?.pressureHpa,
+            temperatureC = projectedSnap?.current?.temperatureC,
+            history = history,
+            terrainElevationMeters = projectedSnap?.elevationMeters,
+            nowMillis = nowMillis
         )
-        val alert = BarometerAltitudeEngine.deriveSmartAlert(base.snapshot, reading)
-        base.copy(barometer = reading, smartAlert = alert)
+        val alert = BarometerAltitudeEngine.deriveSmartAlert(
+            snapshot = projectedSnap,
+            barometer = reading,
+            astronomy = astro,
+            nowMillis = nowMillis
+        )
+
+        WeatherUiState(
+            isStorageLoaded = base.isStorageLoaded,
+            snapshot = projectedSnap,
+            selectedCity = city,
+            savedCities = base.savedCities,
+            astronomy = astro,
+            skyPhase = skyPhase,
+            nowMillis = nowMillis,
+            cityMinuteOfDay = cityMinute,
+            barometer = reading,
+            smartAlert = alert,
+            isRefreshing = base.isRefreshing,
+            isLocating = base.isLocating,
+            isOffline = base.isOffline,
+            errorHint = base.errorHint,
+            searchQuery = base.searchQuery,
+            searchResults = base.searchResults,
+            isSearching = base.isSearching
+        )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(3_000L),
@@ -85,6 +163,15 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
+        // 每分钟边界准时推进离线时间线、24小时进度、天文轨道与首页提醒
+        viewModelScope.launch {
+            while (true) {
+                val now = System.currentTimeMillis()
+                _clockMillis.value = now
+                val msToNextMinute = (60_000L - (now % 60_000L)).coerceAtLeast(1_000L)
+                delay(msToNextMinute)
+            }
+        }
         viewModelScope.launch {
             _pressureHistory.value = repository.cache.getPressureHistory()
         }
@@ -99,60 +186,83 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 val cached = repository.loadOffline(persistedCity.id)
                 _baseState.update {
                     it.copy(
+                        isStorageLoaded = true,
                         selectedCity = persistedCity,
-                        snapshot = cached,
-                        astronomy = AstronomyEngine.compute(persistedCity.latitude, persistedCity.longitude),
+                        rawSnapshot = cached,
                         isOffline = cached != null
                     )
                 }
+                _isStorageLoaded.value = true
                 cacheReady.complete(Unit)
                 refreshCurrent()
             } else {
-                // 全新安装从未选过城市：若有定位权限则直接定位真实所在城市，不再强行进入杭州
+                // 全新安装无任何已存城市：绝不闪现默认杭州；先释放启动页，再静默尝试定位真实城市
+                _baseState.update {
+                    it.copy(
+                        isStorageLoaded = true,
+                        selectedCity = null,
+                        rawSnapshot = null
+                    )
+                }
+                _isStorageLoaded.value = true
                 cacheReady.complete(Unit)
                 if (repository.locationProvider.hasLocationPermission()) {
                     locateAndRefresh(forceFresh = true)
-                } else {
-                    refreshCurrent()
                 }
             }
         }
+    }
+
+    fun tickClock() {
+        _clockMillis.value = System.currentTimeMillis()
     }
 
     fun refreshIfStale(maxAgeMillis: Long = 10 * 60_000L) {
         viewModelScope.launch {
             cacheReady.await()
-            val lastUpdated = _baseState.value.snapshot?.updatedAtMillis ?: 0L
+            tickClock()
+            val currentCity = _baseState.value.selectedCity ?: return@launch
+            val lastUpdated = _baseState.value.rawSnapshot?.updatedAtMillis ?: 0L
             if (!_baseState.value.isRefreshing && System.currentTimeMillis() - lastUpdated >= maxAgeMillis) {
-                refreshCurrent()
+                refreshCurrent(currentCity)
             }
         }
     }
 
-    fun refreshCurrent() {
+    fun refreshCurrent(explicitCity: CityLocation? = null) {
         viewModelScope.launch {
             cacheReady.await()
-            val targetCity = _baseState.value.selectedCity
-            _baseState.update { it.copy(isRefreshing = true) }
+            tickClock()
+            val targetCity = explicitCity ?: _baseState.value.selectedCity
+            if (targetCity == null) {
+                locateAndRefresh(forceFresh = true)
+                return@launch
+            }
+            _baseState.update { it.copy(isRefreshing = true, errorHint = null) }
             val result = repository.refresh(targetCity)
             result.onSuccess { fresh ->
-                // 防止异步返回时用户已切换到其他城市
-                if (_baseState.value.selectedCity.id == fresh.city.id) {
+                if (_baseState.value.selectedCity?.id == fresh.city.id || _baseState.value.selectedCity == null) {
                     _baseState.update {
                         it.copy(
-                            snapshot = fresh,
+                            rawSnapshot = fresh,
                             selectedCity = fresh.city,
-                            astronomy = AstronomyEngine.compute(fresh.city.latitude, fresh.city.longitude),
                             isRefreshing = false,
-                            isOffline = false
+                            isOffline = false,
+                            errorHint = null
                         )
                     }
                 } else {
                     _baseState.update { it.copy(isRefreshing = false) }
                 }
             }.onFailure {
-                // 无网或刷新失败时，严守当前选中城市与本地缓存，绝不回退默认城市
-                _baseState.update { it.copy(isRefreshing = false, isOffline = true) }
+                // 断网或请求失败时严守当前选中城市与本地缓存，绝不回退默认城市
+                _baseState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        isOffline = true,
+                        errorHint = if (it.rawSnapshot == null) "当前无网络，请稍后重试" else null
+                    )
+                }
             }
         }
     }
@@ -160,21 +270,29 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     fun locateAndRefresh(forceFresh: Boolean = true) {
         viewModelScope.launch {
             cacheReady.await()
-            _baseState.update { it.copy(isRefreshing = true, isLocating = true) }
+            tickClock()
+            _baseState.update { it.copy(isRefreshing = true, isLocating = true, errorHint = null) }
             val result = repository.locateAndRefresh(forceFresh = forceFresh)
             result.onSuccess { fresh ->
                 _baseState.update {
                     it.copy(
-                        snapshot = fresh,
+                        rawSnapshot = fresh,
                         selectedCity = fresh.city,
-                        astronomy = AstronomyEngine.compute(fresh.city.latitude, fresh.city.longitude),
                         isRefreshing = false,
                         isLocating = false,
-                        isOffline = false
+                        isOffline = false,
+                        errorHint = null
                     )
                 }
             }.onFailure {
-                _baseState.update { it.copy(isRefreshing = false, isLocating = false, isOffline = true) }
+                _baseState.update {
+                    it.copy(
+                        isRefreshing = false,
+                        isLocating = false,
+                        isOffline = true,
+                        errorHint = "定位失败，请检查权限或手动搜索城市"
+                    )
+                }
             }
         }
     }
@@ -182,25 +300,40 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     fun selectCity(city: CityLocation) {
         viewModelScope.launch {
             cacheReady.await()
+            tickClock()
             val cached = repository.switchCity(city)
             _baseState.update {
                 it.copy(
                     selectedCity = city,
-                    snapshot = cached ?: it.snapshot,
-                    astronomy = AstronomyEngine.compute(city.latitude, city.longitude),
+                    rawSnapshot = cached,
                     isOffline = cached != null,
+                    errorHint = null,
                     searchQuery = "",
                     searchResults = emptyList(),
                     isSearching = false
                 )
             }
-            refreshCurrent()
+            refreshCurrent(city)
         }
     }
 
     fun removeCity(cityId: String) {
         viewModelScope.launch {
-            repository.removeCity(cityId)
+            val prevSelectedId = _baseState.value.selectedCity?.id
+            val nextCity = repository.removeCity(cityId)
+            if (prevSelectedId == cityId) {
+                val cached = nextCity?.let { repository.loadOffline(it.id) }
+                _baseState.update {
+                    it.copy(
+                        selectedCity = nextCity,
+                        rawSnapshot = cached,
+                        isOffline = cached != null
+                    )
+                }
+                if (nextCity != null) {
+                    refreshCurrent(nextCity)
+                }
+            }
         }
     }
 
