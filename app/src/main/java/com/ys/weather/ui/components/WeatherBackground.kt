@@ -96,11 +96,25 @@ fun WeatherDynamicBackground(
                     w = w,
                     h = h,
                     t = t,
-                    primary = Color(0x88FFBA78),
-                    secondary = Color(0x4EFF7384),
-                    horizonY = 0.84f
+                    primary = Color(0xA6FFC27A),
+                    secondary = Color(0x5EFF7788),
+                    horizonY = 0.80f
                 )
-                drawCloudBanks(sim.clouds, w, h, tint = Color(0x40FFD2B0), count = 4)
+                // 柔美晚霞斜照光晕
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color(0x66FFE9C2),
+                            0.40f to Color(0x36FF9D78),
+                            1.00f to Color.Transparent
+                        ),
+                        center = Offset(w * 0.72f + sin(t * 0.16f) * w * 0.02f, h * 0.28f),
+                        radius = w * 0.62f
+                    ),
+                    radius = w * 0.62f,
+                    center = Offset(w * 0.72f + sin(t * 0.16f) * w * 0.02f, h * 0.28f)
+                )
+                drawCloudBanks(sim.clouds, w, h, tint = Color(0x4AD4A2B0), count = 4)
             }
 
             skyPhase == SkyTimePhase.DAWN &&
@@ -186,19 +200,36 @@ fun WeatherDynamicBackground(
             }
 
             (category == WeatherCategory.CLEAR || category == WeatherCategory.PARTLY_CLOUDY) && isNight -> {
+                // 清透月晕氛围光（无硬边黑球，与发光弯月图标浑然一体）
+                val moonBloom = Offset(w * 0.78f, h * 0.16f)
+                val moonPulse = 1f + 0.05f * sin(t * 0.55f)
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color(0x42E8F1FF),
+                            0.35f to Color(0x2299BCFF),
+                            0.72f to Color(0x0D5B7EE0),
+                            1.00f to Color.Transparent
+                        ),
+                        center = moonBloom,
+                        radius = w * 0.58f * moonPulse
+                    ),
+                    radius = w * 0.58f * moonPulse,
+                    center = moonBloom
+                )
                 // 斜向柔和银河光带
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.00f to Color(0x266E9EFF),
-                            0.45f to Color(0x145B78CC),
+                            0.00f to Color(0x2E7BA8FF),
+                            0.45f to Color(0x185F7DD6),
                             1.00f to Color.Transparent
                         ),
-                        center = Offset(w * 0.32f, h * 0.24f),
-                        radius = w * 0.72f
+                        center = Offset(w * 0.30f, h * 0.28f),
+                        radius = w * 0.76f
                     ),
-                    radius = w * 0.72f,
-                    center = Offset(w * 0.32f, h * 0.24f)
+                    radius = w * 0.76f,
+                    center = Offset(w * 0.30f, h * 0.28f)
                 )
                 drawStarfield(sim.stars, w, h, t, alphaScale = 1.0f)
 

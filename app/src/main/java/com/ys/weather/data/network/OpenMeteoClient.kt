@@ -3,6 +3,7 @@ package com.ys.weather.data.network
 import com.ys.weather.engine.AstronomyEngine
 import com.ys.weather.engine.SunsetGlowEngine
 import com.ys.weather.model.AirQualityData
+import com.ys.weather.model.CityCatalog
 import com.ys.weather.model.CityLocation
 import com.ys.weather.model.CurrentWeather
 import com.ys.weather.model.DailyPoint
@@ -10,6 +11,7 @@ import com.ys.weather.model.HourlyPoint
 import com.ys.weather.model.WeatherSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +32,8 @@ import java.util.Locale
 import java.util.SimpleTimeZone
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.ln
+import kotlin.math.roundToInt
 
 class OpenMeteoClient {
 
@@ -45,7 +49,17 @@ class OpenMeteoClient {
         }
         private val huafengClient = HuafengWeatherClient(sharedJson)
 
-        // 常见逆地理编码繁体字转简体字映射（如 BigDataCloud 返回 "臥龍區"）
+        // 常见省/直辖市/自治区/特别行政区简称（按长度降序匹配，用于拆解「河南南阳市」等连写查询）
+        private val chinaRegionPrefixes = listOf(
+            "内蒙古", "黑龙江",
+            "北京", "天津", "上海", "重庆",
+            "河北", "山西", "辽宁", "吉林",
+            "江苏", "浙江", "安徽", "福建", "江西", "山东",
+            "河南", "湖北", "湖南", "广东", "海南",
+            "四川", "贵州", "云南", "陕西", "甘肃", "青海",
+            "台湾", "广西", "西藏", "宁夏", "新疆", "香港", "澳门"
+        )
+
         private val tradToSimpMap = mapOf(
             '區' to '区', '縣' to '县', '市' to '市', '省' to '省', '鎮' to '镇',
             '鄉' to '乡', '東' to '东', '西' to '西', '南' to '南', '北' to '北',
@@ -186,19 +200,26 @@ class OpenMeteoClient {
     }
 
     /**
-     * 精准简体中文逆地理编码（并行竞态 Nominatim + BigDataCloud，修复繁体字与跨城漂移）
+     * 精准简体中文逆地理编码（并行竞态 Nominatim + BigDataCloud，优先完整省+市层级，修复繁体字与误识别）
      */
     suspend fun reverseGeocode(lat: Double, lon: Double): Pair<String, String>? = withContext(Dispatchers.IO) {
         val bdcDeferred = async {
-            withTimeoutOrNull(3200L) { fetchBigDataCloudReverse(lat, lon) }
+            withTimeoutOrNull(3800L) { fetchBigDataCloudReverse(lat, lon) }
         }
         val nomDeferred = async {
-            withTimeoutOrNull(3500L) { fetchNominatimReverse(lat, lon) }
+            withTimeoutOrNull(4200L) { fetchNominatimReverse(lat, lon) }
         }
-        // 优先使用 BigDataCloud 更快响应，若出现明显行政区缺失或为空则取 Nominatim
         val nom = nomDeferred.await()
         val bdc = bdcDeferred.await()
-        nom ?: bdc
+        when {
+            nom != null && bdc != null -> {
+                val nomScore = (if (nom.second.isNotBlank()) 2 else 0) + (if (nom.first != "中国") 1 else 0)
+                val bdcScore = (if (bdc.second.isNotBlank()) 2 else 0) + (if (bdc.first != "中国") 1 else 0)
+                if (bdcScore > nomScore) bdc else nom
+            }
+            nom != null -> nom
+            else -> bdc
+        }
     }
 
     private fun fetchBigDataCloudReverse(lat: Double, lon: Double): Pair<String, String>? = runCatching {
@@ -256,87 +277,305 @@ class OpenMeteoClient {
         }
     }.getOrNull()
 
+    private data class ScoredCity(
+        val city: CityLocation,
+        val population: Long = 0L,
+        val isChina: Boolean = false
+    )
+
     /**
-     * 免 Key 真实全球/全国城市与区县搜索（Open-Meteo Geocoding + Nominatim 兜底）
+     * 多关键词并行城市与区县搜索：
+     * - 支持「河南 南阳」「河南南阳市」「河南的南阳市」「南阳 卧龙」「河南省南阳市」等任意组合；
+     * - 并发请求 Open-Meteo Geocoding（拆词 + count=20）、Nominatim（完整多词组合 + 核心词）与本地省市索引；
+     * - 合并后按坐标去重，并依「多关键词全命中度 + 城市名精确匹配 + 国内优先 + 人口规模」智能排序。
      */
     suspend fun searchCities(query: String): List<CityLocation> = withContext(Dispatchers.IO) {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return@withContext emptyList()
-        val encoded = URLEncoder.encode(trimmed, "UTF-8")
+        val normalized = normalizeChinese(query.trim())
+        if (normalized.isEmpty()) return@withContext emptyList()
 
-        val primary = runCatching {
-            val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=10&language=zh&format=json"
-            val req = Request.Builder().url(url).build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching emptyList()
-                val body = resp.body?.string() ?: return@runCatching emptyList()
-                val results = json.parseToJsonElement(body).jsonObject["results"]?.jsonArray
-                    ?: return@runCatching emptyList()
-                results.mapNotNull { elem ->
-                    val o = elem.jsonObject
-                    val name = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
-                        ?: return@mapNotNull null
-                    val lat = o["latitude"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
-                    val lon = o["longitude"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
-                    val id = o["id"]?.jsonPrimitive?.content ?: "${lat}_${lon}"
-                    val admin1 = o["admin1"]?.jsonPrimitive?.content?.trim().orEmpty()
-                    val admin2 = o["admin2"]?.jsonPrimitive?.content?.trim().orEmpty()
-                    val country = o["country"]?.jsonPrimitive?.content?.trim().orEmpty()
-                    val admin = listOf(admin1, admin2, country)
-                        .filter { it.isNotBlank() && it != name }
-                        .distinct()
-                        .take(2)
-                        .joinToString(" · ")
-                    CityLocation(
-                        id = "geo_$id",
-                        name = normalizeChinese(name).removeSuffix("市"),
-                        admin = normalizeChinese(admin),
-                        latitude = lat,
-                        longitude = lon,
-                        isCurrentGps = false
-                    )
+        val keywords = parseSearchKeywords(normalized)
+        val hasChinese = normalized.any { it in '\u4e00'..'\u9fff' }
+        val joinedQuery = keywords.joinToString(" ").ifBlank { normalized }
+        // Open-Meteo 优先搜索最具体的关键词（中文通常“省 市 区”在末尾）
+        val openMeteoTokens = keywords.reversed().distinct().take(3)
+
+        val candidates = coroutineScope {
+            val tasks = buildList {
+                // 1. Open-Meteo 并发多词查询
+                openMeteoTokens.forEach { token ->
+                    add(async {
+                        withTimeoutOrNull(5500L) { fetchOpenMeteoSearch(token, count = 20) }.orEmpty()
+                    })
+                }
+                // 2. Nominatim 完整多词组合查询
+                add(async {
+                    withTimeoutOrNull(6000L) {
+                        fetchNominatimSearch(joinedQuery, limit = 12, restrictChina = hasChinese)
+                    }.orEmpty()
+                })
+                // 3. 若多关键词，补充最具体末词在 Nominatim 的并发检索（防止连写省名影响召回）
+                if (keywords.size >= 2) {
+                    val primaryToken = keywords.last()
+                    add(async {
+                        withTimeoutOrNull(5500L) {
+                            fetchNominatimSearch(primaryToken, limit = 8, restrictChina = hasChinese)
+                        }.orEmpty()
+                    })
                 }
             }
-        }.getOrDefault(emptyList())
 
-        if (primary.isNotEmpty()) return@withContext primary
+            val online = tasks.awaitAll().flatten()
 
-        runCatching {
-            val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=6&accept-language=zh-CN&addressdetails=1"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "YSWeather-WearOS/1.1")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@runCatching emptyList()
-                val body = resp.body?.string() ?: return@runCatching emptyList()
-                val arr = json.parseToJsonElement(body).jsonArray
-                arr.mapNotNull { elem ->
-                    val o = elem.jsonObject
-                    val lat = o["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
-                    val lon = o["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
-                    val name = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
-                        ?: o["display_name"]?.jsonPrimitive?.content?.substringBefore(",")?.trim()
-                        ?: return@mapNotNull null
-                    val addr = o["address"]?.jsonObject
-                    val state = addr?.get("state")?.jsonPrimitive?.content?.trim().orEmpty()
-                    val city = addr?.get("city")?.jsonPrimitive?.content?.trim().orEmpty()
-                    val admin = listOf(state, city)
-                        .filter { it.isNotBlank() && it != name }
-                        .distinct()
-                        .joinToString(" · ")
-                    CityLocation(
-                        id = "nom_${(lat * 1000).toInt()}_${(lon * 1000).toInt()}",
-                        name = normalizeChinese(name).removeSuffix("市"),
-                        admin = normalizeChinese(admin),
-                        latitude = lat,
-                        longitude = lon,
-                        isCurrentGps = false
-                    )
-                }
+            // 4. 本地常用及河南地市瞬时索引（兼作弱网/离线兜底）
+            val local = CityCatalog.presets.filter { preset ->
+                val hay = normalizeChinese("${preset.name} ${preset.admin}")
+                keywords.any { kw -> hay.contains(kw, ignoreCase = true) }
+            }.map { ScoredCity(city = it, population = 500_000L, isChina = true) }
+
+            online + local
+        }
+
+        if (candidates.isEmpty()) return@withContext emptyList()
+
+        val lastKw = keywords.lastOrNull().orEmpty()
+        val earlyKws = if (keywords.size >= 2) keywords.dropLast(1) else emptyList()
+
+        // 坐标网格去重（约 8km），保留信息最完整且得分最高的条目
+        val scored = candidates
+            .map { item ->
+                val score = scoreCandidate(item, keywords, lastKw, earlyKws, hasChinese)
+                item to score
             }
-        }.getOrDefault(emptyList())
+            .filter { (_, score) -> score > 0 }
+            .sortedByDescending { (_, score) -> score }
+
+        val seenCoord = HashSet<String>()
+        val seenNameAdmin = HashSet<String>()
+        val finalList = ArrayList<CityLocation>(12)
+
+        for ((item, _) in scored) {
+            val c = item.city
+            val coordKey = "${(c.latitude * 12.0).roundToInt()}_${(c.longitude * 12.0).roundToInt()}"
+            val nameKey = "${stripAdminSuffix(c.name)}_${c.admin.substringBefore(" · ")}"
+            if (seenCoord.add(coordKey) && seenNameAdmin.add(nameKey)) {
+                finalList.add(c)
+                if (finalList.size >= 12) break
+            }
+        }
+        finalList
     }
+
+    private fun parseSearchKeywords(raw: String): List<String> {
+        val cleaned = raw
+            .replace("的", " ")
+            .replace(Regex("[，,·/\\\\、;；|\\-—]+"), " ")
+            .trim()
+        if (cleaned.isEmpty()) return emptyList()
+
+        val tokens = ArrayList<String>()
+        cleaned.split(Regex("\\s+")).forEach { part ->
+            val p = part.trim()
+            if (p.isEmpty()) return@forEach
+            val subParts = splitChineseRegionParts(p)
+            subParts.forEach { sp ->
+                val stripped = stripAdminSuffix(sp)
+                if (stripped.isNotEmpty() && (stripped.length >= 2 || cleaned.length == 1)) {
+                    tokens.add(stripped)
+                }
+            }
+        }
+        return tokens.distinct().ifEmpty { listOf(stripAdminSuffix(cleaned).ifBlank { cleaned }) }
+    }
+
+    private fun splitChineseRegionParts(segment: String): List<String> {
+        // 1. 先按行政后缀拆词（如「河南省南阳市卧龙区」→「河南」「南阳」「卧龙」）
+        val bySuffix = segment
+            .replace("特别行政区", " ")
+            .replace("自治区", " ")
+            .replace("地区", " ")
+            .replace("省", " ")
+            .replace("市", " ")
+            .replace("州", " ")
+            .replace("盟", " ")
+            .split(Regex("\\s+"))
+            .filter { it.isNotBlank() }
+
+        val expanded = ArrayList<String>()
+        for (piece in bySuffix) {
+            // 2. 若仍为无分隔的「省+市」连写（如「河南南阳」），按已知省份简称拆开
+            val matchedPrefix = chinaRegionPrefixes.firstOrNull { prefix ->
+                piece.startsWith(prefix) && piece.length > prefix.length
+            }
+            if (matchedPrefix != null) {
+                expanded.add(matchedPrefix)
+                val rest = piece.removePrefix(matchedPrefix)
+                val restStripped = stripDistrictSuffix(rest)
+                expanded.add(restStripped)
+            } else {
+                expanded.add(stripDistrictSuffix(piece))
+            }
+        }
+        return expanded.filter { it.isNotBlank() }
+    }
+
+    private fun stripAdminSuffix(token: String): String {
+        val t = token.trim()
+        val suffixes = listOf("特别行政区", "自治区", "地区", "省", "市")
+        for (s in suffixes) {
+            if (t.endsWith(s) && t.length > s.length + 1) {
+                return t.removeSuffix(s)
+            }
+        }
+        return stripDistrictSuffix(t)
+    }
+
+    private fun stripDistrictSuffix(token: String): String {
+        val t = token.trim()
+        if (t.length >= 3 && (t.endsWith("区") || t.endsWith("县"))) {
+            return t.dropLast(1)
+        }
+        return t
+    }
+
+    private fun scoreCandidate(
+        item: ScoredCity,
+        keywords: List<String>,
+        lastKw: String,
+        earlyKws: List<String>,
+        hasChinese: Boolean
+    ): Int {
+        val city = item.city
+        val nameNorm = stripAdminSuffix(normalizeChinese(city.name)).lowercase(Locale.ROOT)
+        val adminNorm = normalizeChinese(city.admin).lowercase(Locale.ROOT)
+        val hay = "$nameNorm $adminNorm"
+
+        var matchedCount = 0
+        for (kw in keywords) {
+            if (hay.contains(kw.lowercase(Locale.ROOT))) {
+                matchedCount++
+            }
+        }
+        if (matchedCount == 0) return 0
+
+        var score = matchedCount * 100
+        if (matchedCount == keywords.size) score += 220
+
+        val lastLow = lastKw.lowercase(Locale.ROOT)
+        if (lastLow.isNotEmpty()) {
+            when {
+                nameNorm == lastLow -> score += 100
+                nameNorm.startsWith(lastLow) -> score += 65
+                nameNorm.contains(lastLow) -> score += 45
+            }
+        }
+
+        for (ek in earlyKws) {
+            val eLow = ek.lowercase(Locale.ROOT)
+            if (adminNorm.contains(eLow)) score += 40
+            if (nameNorm == eLow) score += 25
+        }
+
+        if (hasChinese && item.isChina) score += 30
+        if (item.population > 0L) {
+            score += (ln(item.population.toDouble()) * 2.0).roundToInt().coerceIn(0, 28)
+        }
+        return score
+    }
+
+    private fun fetchOpenMeteoSearch(token: String, count: Int): List<ScoredCity> = runCatching {
+        val encoded = URLEncoder.encode(token, "UTF-8")
+        val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=$count&language=zh&format=json"
+        val req = Request.Builder().url(url).build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching emptyList()
+            val body = resp.body?.string() ?: return@runCatching emptyList()
+            val results = json.parseToJsonElement(body).jsonObject["results"]?.jsonArray
+                ?: return@runCatching emptyList()
+            results.mapNotNull { elem ->
+                val o = elem.jsonObject
+                val rawName = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                val lat = o["latitude"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val lon = o["longitude"]?.jsonPrimitive?.doubleOrNull ?: return@mapNotNull null
+                val id = o["id"]?.jsonPrimitive?.content ?: "${lat}_${lon}"
+                val admin1 = normalizeChinese(o["admin1"]?.jsonPrimitive?.content?.trim().orEmpty())
+                val admin2 = normalizeChinese(o["admin2"]?.jsonPrimitive?.content?.trim().orEmpty())
+                val country = normalizeChinese(o["country"]?.jsonPrimitive?.content?.trim().orEmpty())
+                val countryCode = o["country_code"]?.jsonPrimitive?.content?.uppercase(Locale.ROOT).orEmpty()
+                val pop = o["population"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
+                val cleanName = stripAdminSuffix(normalizeChinese(rawName))
+                val admin = listOf(admin1, admin2, country)
+                    .map { stripAdminSuffix(it) }
+                    .filter { it.isNotBlank() && it != cleanName && it != rawName }
+                    .distinct()
+                    .take(2)
+                    .joinToString(" · ")
+                ScoredCity(
+                    city = CityLocation(
+                        id = "geo_$id",
+                        name = cleanName,
+                        admin = admin,
+                        latitude = lat,
+                        longitude = lon,
+                        isCurrentGps = false
+                    ),
+                    population = pop,
+                    isChina = countryCode == "CN" || country == "中国"
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun fetchNominatimSearch(
+        query: String,
+        limit: Int,
+        restrictChina: Boolean
+    ): List<ScoredCity> = runCatching {
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val ccParam = if (restrictChina) "&countrycodes=cn" else ""
+        val url = "https://nominatim.openstreetmap.org/search?q=$encoded&format=json&limit=$limit" +
+            "&accept-language=zh-CN&addressdetails=1$ccParam"
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "YSWeather-WearOS/1.2")
+            .build()
+        http.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@runCatching emptyList()
+            val body = resp.body?.string() ?: return@runCatching emptyList()
+            val arr = json.parseToJsonElement(body).jsonArray
+            arr.mapNotNull { elem ->
+                val o = elem.jsonObject
+                val lat = o["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                val lon = o["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
+                val rawName = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
+                    ?: o["display_name"]?.jsonPrimitive?.content?.substringBefore(",")?.trim()
+                    ?: return@mapNotNull null
+                val addr = o["address"]?.jsonObject
+                val state = normalizeChinese(addr?.get("state")?.jsonPrimitive?.content?.trim().orEmpty())
+                val city = normalizeChinese(addr?.get("city")?.jsonPrimitive?.content?.trim().orEmpty())
+                val countryCode = addr?.get("country_code")?.jsonPrimitive?.content?.uppercase(Locale.ROOT).orEmpty()
+                val importance = o["importance"]?.jsonPrimitive?.doubleOrNull ?: 0.0
+                val cleanName = stripAdminSuffix(normalizeChinese(rawName))
+                val admin = listOf(state, city)
+                    .map { stripAdminSuffix(it) }
+                    .filter { it.isNotBlank() && it != cleanName && it != rawName }
+                    .distinct()
+                    .joinToString(" · ")
+                ScoredCity(
+                    city = CityLocation(
+                        id = "nom_${(lat * 1000).roundToInt()}_${(lon * 1000).roundToInt()}",
+                        name = cleanName,
+                        admin = admin,
+                        latitude = lat,
+                        longitude = lon,
+                        isCurrentGps = false
+                    ),
+                    population = (importance * 1_000_000.0).toLong().coerceAtLeast(0L),
+                    isChina = countryCode == "CN"
+                )
+            }
+        }
+    }.getOrDefault(emptyList())
 
     /**
      * 免 Key 国内 IP 定位兜底（无 GMS 且 GPS 无信号时启用）

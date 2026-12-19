@@ -6,9 +6,13 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Looper
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.ys.weather.model.CityLocation
 import kotlinx.coroutines.Dispatchers
@@ -22,12 +26,23 @@ import java.util.Locale
 import kotlin.coroutines.resume
 
 /**
- * 三星 Watch7 高速高精度定位器：
- * 1. 并行竞态 FUSED / GPS / NETWORK：只要拿到 ≤150m 的高精度有效点立即返回，不再死等最慢通道；
- * 2. 若先拿到 ≤1500m 的粗略点，仅再短暂等待 1.8s 争取更精准的 GPS 锁定，总体硬上限 6s；
- * 3. 自动剔除 >3000m 的漂移点（除非无任何其他有效点），避免出现错位到隔壁城市的问题。
+ * 三星 Watch7 高精度防漂移定位器：
+ * 1. 并行启动 FUSED / GPS / NETWORK 实时更新（兼顾 getCurrentLocation 与 requestLocationUpdates），
+ *    避免室内/蓝牙桥接冷启动 6s 过早超时；
+ * 2. 拿到 ≤200m 高精度点立即返回；拿到 ≤1000m 有效点最多再等 3.5s 等待更精准 GPS 锁定，硬上限 12s；
+ * 3. 严格剔除 >2500m 的粗略基站/IP 漂移点及过期缓存，修复此前精度排序方向反转的 bug。
  */
 class WatchLocationProvider(private val context: Context) {
+
+    companion object {
+        private const val HARD_TIMEOUT_MS = 12_000L
+        private const val GRACE_WAIT_MS = 3_500L
+        private const val INSTANT_ACCEPT_ACC_M = 200f
+        private const val USABLE_ACC_M = 1_000f
+        private const val MAX_ACCEPT_ACC_M = 2_500f
+        private const val MAX_FRESH_AGE_MS = 3 * 60_000L
+        private const val MAX_FALLBACK_AGE_MS = 15 * 60_000L
+    }
 
     fun hasLocationPermission(): Boolean {
         val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
@@ -45,18 +60,22 @@ class WatchLocationProvider(private val context: Context) {
 
         val bestLast = getBestLastKnown(lm)
         val isLastFreshAndAccurate = bestLast != null &&
-            System.currentTimeMillis() - bestLast.time < 3 * 60_000L &&
-            bestLast.hasAccuracy() && bestLast.accuracy <= 500f
+            ageMillis(bestLast) <= MAX_FRESH_AGE_MS &&
+            bestLast.hasAccuracy() &&
+            bestLast.accuracy <= 250f
 
         val location = if (!forceFresh && isLastFreshAndAccurate) {
             bestLast
         } else {
-            requestFreshLocationFast(lm) ?: bestLast?.takeIf {
-                System.currentTimeMillis() - it.time < 30 * 60_000L && it.accuracy <= 3000f
+            val fresh = requestFreshLocation(lm)
+            fresh ?: bestLast?.takeIf {
+                ageMillis(it) <= MAX_FALLBACK_AGE_MS &&
+                    it.hasAccuracy() &&
+                    it.accuracy <= 1_500f
             }
         } ?: return null
 
-        val geo = withTimeoutOrNull(4000L) {
+        val geo = withTimeoutOrNull(4_500L) {
             reverseGeocode(location.latitude, location.longitude)
         } ?: androidGeocode(location.latitude, location.longitude)
             ?: ("当前位置" to String.format(Locale.US, "%.2f°, %.2f°", location.latitude, location.longitude))
@@ -71,9 +90,18 @@ class WatchLocationProvider(private val context: Context) {
         )
     }
 
+    private fun ageMillis(loc: Location): Long {
+        val elapsedAge = if (loc.elapsedRealtimeNanos > 0L) {
+            (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000L
+        } else {
+            Long.MAX_VALUE
+        }
+        val wallAge = (System.currentTimeMillis() - loc.time).coerceAtLeast(0L)
+        return minOf(elapsedAge.coerceAtLeast(0L), wallAge)
+    }
+
     @SuppressLint("MissingPermission")
     private fun getBestLastKnown(lm: LocationManager): Location? {
-        val now = System.currentTimeMillis()
         val providers = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 add(LocationManager.FUSED_PROVIDER)
@@ -85,28 +113,31 @@ class WatchLocationProvider(private val context: Context) {
         val all = providers.mapNotNull { provider ->
             runCatching { lm.getLastKnownLocation(provider) }.getOrNull()
         }.filter { loc ->
-            now - loc.time <= 6 * 3600_000L
+            val acc = if (loc.hasAccuracy()) loc.accuracy else Float.MAX_VALUE
+            ageMillis(loc) <= 2 * 3600_000L && acc <= MAX_ACCEPT_ACC_M
         }
         if (all.isEmpty()) return null
-        // 优先考虑 30 分钟以内且精度更高的点，避免旧的 5km 基站漂移点胜出
+
+        // 严格优先：时效+精度分档 -> 精度数值越小越优 -> 时间越新越优
         return all.maxWithOrNull(
             compareBy<Location> { loc ->
-                val ageMin = (now - loc.time) / 60_000L
-                val accScore = if (loc.hasAccuracy()) loc.accuracy else 9999f
+                val ageMin = ageMillis(loc) / 60_000L
+                val acc = if (loc.hasAccuracy()) loc.accuracy else 9999f
                 when {
-                    ageMin <= 5 && accScore <= 150f -> 4
-                    ageMin <= 15 && accScore <= 600f -> 3
-                    ageMin <= 30 && accScore <= 1500f -> 2
-                    accScore <= 3000f -> 1
+                    ageMin <= 5 && acc <= 200f -> 4
+                    ageMin <= 15 && acc <= 600f -> 3
+                    ageMin <= 30 && acc <= 1500f -> 2
+                    acc <= MAX_ACCEPT_ACC_M -> 1
                     else -> 0
                 }
-            }.thenBy { it.time }.thenByDescending { if (it.hasAccuracy()) it.accuracy else 9999f }
+            }
+                .thenBy { loc -> -(if (loc.hasAccuracy()) loc.accuracy else 9999f) }
+                .thenBy { it.time }
         )
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun requestFreshLocationFast(lm: LocationManager): Location? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+    private suspend fun requestFreshLocation(lm: LocationManager): Location? {
         val candidates = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 runCatching { lm.isProviderEnabled(LocationManager.FUSED_PROVIDER) }.getOrDefault(false)
@@ -123,37 +154,46 @@ class WatchLocationProvider(private val context: Context) {
         if (candidates.isEmpty()) return null
 
         return coroutineScope {
-            val channel = Channel<Location?>(candidates.size)
-            val jobs = candidates.map { provider ->
-                launch {
-                    val loc = requestProviderOnce(lm, provider, timeoutMs = 5800L)
-                    channel.trySend(loc)
+            val channel = Channel<Location>(capacity = Channel.UNLIMITED)
+            val jobs = buildList {
+                candidates.forEach { provider ->
+                    // 持续监听位置更新，以便逐步收敛到更高精度卫星点
+                    add(launch { listenProviderUpdates(lm, provider, channel) })
+                    // API 30+ 同步发起一次快速单点请求以加速首帧响应
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        add(launch {
+                            val loc = requestCurrentOnce(lm, provider, timeoutMs = HARD_TIMEOUT_MS - 500L)
+                            if (loc != null) channel.trySend(loc)
+                        })
+                    }
                 }
             }
 
             var best: Location? = null
-            var received = 0
+            var bestAcc = Float.MAX_VALUE
             var graceDeadline = Long.MAX_VALUE
-            val hardDeadline = System.currentTimeMillis() + 6000L
+            val hardDeadline = System.currentTimeMillis() + HARD_TIMEOUT_MS
 
-            while (received < candidates.size) {
+            while (true) {
                 val now = System.currentTimeMillis()
                 val remaining = minOf(hardDeadline - now, graceDeadline - now)
                 if (remaining <= 0L) break
 
                 val next = withTimeoutOrNull(remaining) { channel.receive() } ?: break
-                received++
-                if (next != null) {
-                    val acc = if (next.hasAccuracy()) next.accuracy else 9999f
-                    if (best == null || acc < (if (best.hasAccuracy()) best.accuracy else 9999f)) {
-                        best = next
-                    }
-                    // 拿到 ≤150m 高精度点立即结束竞态！
-                    if (acc <= 150f) break
-                    // 拿到 ≤1500m 有效点时最多再给 1.8 秒等待 GPS/FUSED 锁定
-                    if (acc <= 1500f && graceDeadline == Long.MAX_VALUE) {
-                        graceDeadline = System.currentTimeMillis() + 1800L
-                    }
+                val acc = if (next.hasAccuracy()) next.accuracy else Float.MAX_VALUE
+                if (ageMillis(next) > MAX_FRESH_AGE_MS || acc > MAX_ACCEPT_ACC_M) continue
+
+                if (best == null || acc < bestAcc || (acc == bestAcc && next.time > best.time)) {
+                    best = next
+                    bestAcc = acc
+                }
+
+                // 拿到高精度 GPS / FUSED 定位立即返回
+                if (bestAcc <= INSTANT_ACCEPT_ACC_M) break
+
+                // 拿到可用点（≤1000m）后最多再等 3.5s 尝试更精准锁定
+                if (bestAcc <= USABLE_ACC_M && graceDeadline == Long.MAX_VALUE) {
+                    graceDeadline = System.currentTimeMillis() + GRACE_WAIT_MS
                 }
             }
 
@@ -164,7 +204,45 @@ class WatchLocationProvider(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    private suspend fun requestProviderOnce(
+    private suspend fun listenProviderUpdates(
+        lm: LocationManager,
+        provider: String,
+        channel: Channel<Location>
+    ) {
+        withContext(Dispatchers.Main.immediate) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        channel.trySend(location)
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+                    override fun onProviderEnabled(provider: String) = Unit
+                    override fun onProviderDisabled(provider: String) = Unit
+                }
+                val registered = runCatching {
+                    lm.requestLocationUpdates(
+                        provider,
+                        500L,
+                        0f,
+                        listener,
+                        Looper.getMainLooper()
+                    )
+                }.isSuccess
+                if (!registered) {
+                    if (cont.isActive) cont.resume(Unit)
+                    return@suspendCancellableCoroutine
+                }
+                cont.invokeOnCancellation {
+                    runCatching { lm.removeUpdates(listener) }
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun requestCurrentOnce(
         lm: LocationManager,
         provider: String,
         timeoutMs: Long
@@ -195,11 +273,12 @@ class WatchLocationProvider(private val context: Context) {
                 val addr = list?.firstOrNull() ?: return@runCatching null
                 val city = (addr.locality ?: addr.subAdminArea ?: addr.adminArea)?.trim().orEmpty()
                 if (city.isBlank()) return@runCatching null
+                val cleanCity = city.removeSuffix("市").removeSuffix("地区")
                 val admin = listOfNotNull(
-                    addr.adminArea?.removeSuffix("省")?.removeSuffix("市"),
-                    addr.subLocality?.takeIf { it != city }
+                    addr.adminArea?.removeSuffix("省")?.removeSuffix("市")?.removeSuffix("自治区"),
+                    addr.subLocality?.takeIf { it != city && it != cleanCity }
                 ).distinct().joinToString(" · ")
-                city.removeSuffix("市") to admin
+                cleanCity to admin
             }.getOrNull()
         }
 }

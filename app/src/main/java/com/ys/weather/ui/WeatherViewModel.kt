@@ -284,13 +284,13 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                         errorHint = null
                     )
                 }
-            }.onFailure {
+            }.onFailure { err ->
                 _baseState.update {
                     it.copy(
                         isRefreshing = false,
                         isLocating = false,
-                        isOffline = true,
-                        errorHint = "定位失败，请检查权限或手动搜索城市"
+                        isOffline = it.rawSnapshot == null,
+                        errorHint = err.message ?: "未能获取精准定位，请重试或手动搜索"
                     )
                 }
             }

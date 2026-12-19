@@ -69,12 +69,12 @@ class WeatherRepository(
         val gpsCity = locationProvider.resolveCurrentCity(
             forceFresh = forceFresh,
             reverseGeocode = { lat, lon -> api.reverseGeocode(lat, lon) }
+        ) ?: return Result.failure(
+            IllegalStateException("未能获取精准定位，请移步窗边重试或手动搜索")
         )
-        // 严格绝不回退默认杭州：依次尝试 GPS -> IP -> 已存城市，全失败返回 Failure
-        val resolved = gpsCity ?: api.fetchIpCity() ?: cache.getSelectedCity()
-            ?: return Result.failure(IllegalStateException("未能定位到当前城市"))
-        cache.addOrUpdateCity(resolved)
-        return refresh(resolved)
+        // 严禁用省会出口 IP 冒充 GPS 定位覆盖真实位置
+        cache.addOrUpdateCity(gpsCity)
+        return refresh(gpsCity)
     }
 
     suspend fun searchCities(query: String): List<CityLocation> = api.searchCities(query)

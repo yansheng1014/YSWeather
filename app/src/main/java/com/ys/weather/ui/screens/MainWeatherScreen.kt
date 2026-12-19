@@ -155,7 +155,7 @@ fun MainWeatherScreen(
 
         ScreenScaffold(
             scrollState = listState,
-            contentPadding = PaddingValues(top = 34.dp, bottom = 26.dp, start = 14.dp, end = 14.dp),
+            contentPadding = PaddingValues(top = 34.dp, bottom = 30.dp, start = 16.dp, end = 16.dp),
             edgeButton = {
                 EdgeButton(
                     onClick = onOpenCityManage,
@@ -172,7 +172,7 @@ fun MainWeatherScreen(
             TransformingLazyColumn(
                 state = listState,
                 contentPadding = contentPadding,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 // 1. 顶部实时天气 Hero
@@ -209,7 +209,7 @@ fun MainWeatherScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (snap?.isProjectedFromCache == true) "24 小时 · 离线推演" else "24 小时预报",
+                                    text = "24 小时预报",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = atmosphere.onSurfaceVariant
                                 )
@@ -219,9 +219,7 @@ fun MainWeatherScreen(
 
                     item(key = "hourly_chart") {
                         WeatherGlassPanel(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
+                            modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             InteractiveHourlyCurveContent(hourly = hourly)
@@ -248,9 +246,7 @@ fun MainWeatherScreen(
 
                     item(key = "daily_unified_card") {
                         WeatherGlassPanel(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
+                            modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
                         ) {
                             daily.forEachIndexed { index, day ->
@@ -301,9 +297,7 @@ fun MainWeatherScreen(
 
                     item(key = "astro_card") {
                         WeatherGlassPanel(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec),
+                            modifier = Modifier.fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             AstronomyCardContent(
@@ -343,9 +337,7 @@ fun MainWeatherScreen(
                             windowText = astro?.let {
                                 "${AstronomyEngine.formatMinute(it.goldenHourStartMinute)}–${AstronomyEngine.formatMinute(it.sunsetMinute)}"
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .transformedHeight(this, transformationSpec)
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
@@ -356,18 +348,14 @@ fun MainWeatherScreen(
                         barometer = barometer,
                         fallbackPressureHpa = current?.pressureHpa,
                         surfacePressureHpa = current?.surfacePressureHpa,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec)
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
 
                 // 6.3 空气质量 & 紫外线
                 item(key = "aqi_uv") {
                     WeatherGlassPanel(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
+                        modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         val aqiColor = when {
@@ -415,9 +403,7 @@ fun MainWeatherScreen(
                 // 6.4 湿度露点 & 能见度降水
                 item(key = "humidity_vis") {
                     WeatherGlassPanel(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
+                        modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -453,9 +439,7 @@ fun MainWeatherScreen(
                 // 6.5 风向罗盘 & 阵风
                 item(key = "wind") {
                     WeatherGlassPanel(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .transformedHeight(this, transformationSpec),
+                        modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -511,11 +495,7 @@ fun MainWeatherScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = if (state.isOffline && snap != null) {
-                                "$timeStr · 离线推演中 · 点击刷新"
-                            } else {
-                                "$timeStr · 点击刷新"
-                            },
+                            text = "$timeStr · 点击刷新",
                             fontSize = 9.5.sp,
                             color = atmosphere.primaryAccent.copy(alpha = 0.90f)
                         )
@@ -614,8 +594,24 @@ private fun WeatherGlassPanel(
     Column(
         modifier = modifier
             .clip(shape)
-            .background(atmosphere.cardContainer)
-            .border(0.75.dp, atmosphere.cardBorder, shape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        atmosphere.cardContainerElevated.copy(alpha = (atmosphere.cardContainerElevated.alpha * 0.92f).coerceIn(0f, 1f)),
+                        atmosphere.cardContainer
+                    )
+                )
+            )
+            .border(
+                width = 0.8.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        atmosphere.cardBorder.copy(alpha = (atmosphere.cardBorder.alpha * 1.15f).coerceIn(0f, 1f)),
+                        atmosphere.cardBorder.copy(alpha = (atmosphere.cardBorder.alpha * 0.40f).coerceIn(0f, 1f))
+                    )
+                ),
+                shape = shape
+            )
             .padding(contentPadding),
         content = content
     )
@@ -696,15 +692,6 @@ private fun HeroWeatherSection(
                 .clickable(onClick = onOpenCityManage)
                 .padding(horizontal = 10.dp, vertical = 3.dp)
         ) {
-            if (state.isOffline) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(atmosphere.primaryAccent)
-                )
-                Spacer(Modifier.width(5.dp))
-            }
             Text(
                 text = if (city.isCurrentGps) "◎ ${city.name}" else city.name,
                 fontSize = 15.sp,
@@ -745,7 +732,7 @@ private fun HeroWeatherSection(
             WeatherIcon(
                 category = current?.category ?: WeatherCategory.PARTLY_CLOUDY,
                 isDay = current?.isDay ?: true,
-                size = 46.dp,
+                size = 48.dp,
                 animated = true
             )
             Spacer(Modifier.width(8.dp))

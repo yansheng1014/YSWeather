@@ -80,7 +80,7 @@ object BarometerAltitudeEngine {
     }
 
     private fun classifyTrend(delta3h: Float?): Pair<String, Boolean> {
-        if (delta3h == null) return "气压监测中" to false
+        if (delta3h == null) return "监测中" to false
         return when {
             delta3h <= -3.0f -> "骤降 · 警惕变天" to true
             delta3h <= -1.2f -> "缓降 · 云量增多" to false

@@ -84,7 +84,7 @@ fun CityManageScreen(
         val intent = RemoteInputIntentHelper.createActionRemoteInputIntent()
         val remoteInputs = listOf(
             RemoteInput.Builder("city_query")
-                .setLabel("输入城市或区县名")
+                .setLabel("如：南阳 或 河南 南阳")
                 .build()
         )
         RemoteInputIntentHelper.putRemoteInputsExtra(intent, remoteInputs)
