@@ -186,7 +186,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             if (persistedCity != null) {
                 if (persistedCity != rawPersisted && rawPersisted != null) {
                     repository.cache.removeCity(rawPersisted.id)
-                    repository.cache.addOrUpdateCity(persistedCity, select = true)
+                    repository.cache.selectCity(persistedCity)
                 }
                 val cached = repository.loadOffline(persistedCity.id)
                 _baseState.update {
