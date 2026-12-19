@@ -280,14 +280,16 @@ class OpenMeteoClient {
     private data class ScoredCity(
         val city: CityLocation,
         val population: Long = 0L,
-        val isChina: Boolean = false
+        val isChina: Boolean = false,
+        val isLocalCatalog: Boolean = false,
+        val isAdminSeat: Boolean = false
     )
 
     /**
-     * 多关键词并行城市与区县搜索：
-     * - 支持「河南 南阳」「河南南阳市」「河南的南阳市」「南阳 卧龙」「河南省南阳市」等任意组合；
-     * - 并发请求 Open-Meteo Geocoding（拆词 + count=20）、Nominatim（完整多词组合 + 核心词）与本地省市索引；
-     * - 合并后按坐标去重，并依「多关键词全命中度 + 城市名精确匹配 + 国内优先 + 人口规模」智能排序。
+     * 多关键词并行城市与区县搜索（同时支持精确搜索与模糊搜索）：
+     * - 支持「河南南阳」「河南 南阳」「河南的南阳市」「南阳 卧龙」「河南省南阳市」「nanyang」「河阳」等精确与模糊组合；
+     * - 并发请求本地行政区划索引 + Nominatim（完整组合 + 核心词，过滤非行政区 POI）+ Open-Meteo（过滤无中文名小村落）；
+     * - 保留「地级市 → 下辖区县」层级（如 南阳 → 卧龙区 / 宛城区 / 邓州市），不互相去重吞并。
      */
     suspend fun searchCities(query: String): List<CityLocation> = withContext(Dispatchers.IO) {
         val normalized = normalizeChinese(query.trim())
@@ -295,30 +297,38 @@ class OpenMeteoClient {
 
         val keywords = parseSearchKeywords(normalized)
         val hasChinese = normalized.any { it in '\u4e00'..'\u9fff' }
+        val allowRural = normalized.any { it in charArrayOf('村', '庄', '屯', '湾', '沟', '坪') }
         val joinedQuery = keywords.joinToString(" ").ifBlank { normalized }
-        // Open-Meteo 优先搜索最具体的关键词（中文通常“省 市 区”在末尾）
-        val openMeteoTokens = keywords.reversed().distinct().take(3)
+
+        // Open-Meteo 的 name 参数按地名匹配而非按省份筛选；若已有更具体市/区词，跳过纯省名避免召回「Henan/河南村」等杂讯
+        val openMeteoTokens = keywords.reversed()
+            .filter { tk -> keywords.size == 1 || tk !in chinaRegionPrefixes }
+            .distinct()
+            .take(3)
+            .ifEmpty { keywords.reversed().distinct().take(2) }
 
         val candidates = coroutineScope {
             val tasks = buildList {
                 // 1. Open-Meteo 并发多词查询
                 openMeteoTokens.forEach { token ->
                     add(async {
-                        withTimeoutOrNull(5500L) { fetchOpenMeteoSearch(token, count = 20) }.orEmpty()
+                        withTimeoutOrNull(5500L) {
+                            fetchOpenMeteoSearch(token, count = 20, requireChineseInChina = hasChinese, allowRural = allowRural)
+                        }.orEmpty()
                     })
                 }
                 // 2. Nominatim 完整多词组合查询
                 add(async {
                     withTimeoutOrNull(6000L) {
-                        fetchNominatimSearch(joinedQuery, limit = 12, restrictChina = hasChinese)
+                        fetchNominatimSearch(joinedQuery, limit = 12, restrictChina = hasChinese, requireChineseInChina = hasChinese)
                     }.orEmpty()
                 })
-                // 3. 若多关键词，补充最具体末词在 Nominatim 的并发检索（防止连写省名影响召回）
+                // 3. 若多关键词，补充最具体末词在 Nominatim 的并发检索
                 if (keywords.size >= 2) {
                     val primaryToken = keywords.last()
                     add(async {
                         withTimeoutOrNull(5500L) {
-                            fetchNominatimSearch(primaryToken, limit = 8, restrictChina = hasChinese)
+                            fetchNominatimSearch(primaryToken, limit = 10, restrictChina = hasChinese, requireChineseInChina = hasChinese)
                         }.orEmpty()
                     })
                 }
@@ -326,11 +336,24 @@ class OpenMeteoClient {
 
             val online = tasks.awaitAll().flatten()
 
-            // 4. 本地常用及河南地市瞬时索引（兼作弱网/离线兜底）
+            // 4. 本地行政区划索引（精确 + 多词 + 模糊子序列 + 拼音瞬时命中）
             val local = CityCatalog.presets.filter { preset ->
-                val hay = normalizeChinese("${preset.name} ${preset.admin}")
-                keywords.any { kw -> hay.contains(kw, ignoreCase = true) }
-            }.map { ScoredCity(city = it, population = 500_000L, isChina = true) }
+                val hay = normalizeChinese("${preset.name} ${preset.admin} ${preset.id}").lowercase(Locale.ROOT)
+                val compactHay = hay.replace(Regex("[\\s·_]+"), "")
+                keywords.any { kw ->
+                    val k = kw.lowercase(Locale.ROOT)
+                    hay.contains(k) || isFuzzySubsequence(k, compactHay)
+                } || isFuzzySubsequence(normalized.lowercase(Locale.ROOT).replace(Regex("\\s+"), ""), compactHay)
+            }.map {
+                val isCityLevel = !it.admin.contains("·")
+                ScoredCity(
+                    city = it,
+                    population = if (isCityLevel) 800_000L else 350_000L,
+                    isChina = true,
+                    isLocalCatalog = true,
+                    isAdminSeat = isCityLevel
+                )
+            }
 
             online + local
         }
@@ -340,26 +363,23 @@ class OpenMeteoClient {
         val lastKw = keywords.lastOrNull().orEmpty()
         val earlyKws = if (keywords.size >= 2) keywords.dropLast(1) else emptyList()
 
-        // 坐标网格去重（约 8km），保留信息最完整且得分最高的条目
         val scored = candidates
             .map { item ->
-                val score = scoreCandidate(item, keywords, lastKw, earlyKws, hasChinese)
+                val score = scoreCandidate(item, normalized, keywords, lastKw, earlyKws, hasChinese)
                 item to score
             }
             .filter { (_, score) -> score > 0 }
             .sortedByDescending { (_, score) -> score }
 
-        val seenCoord = HashSet<String>()
         val seenNameAdmin = HashSet<String>()
-        val finalList = ArrayList<CityLocation>(12)
+        val finalList = ArrayList<CityLocation>(15)
 
         for ((item, _) in scored) {
             val c = item.city
-            val coordKey = "${(c.latitude * 12.0).roundToInt()}_${(c.longitude * 12.0).roundToInt()}"
-            val nameKey = "${stripAdminSuffix(c.name)}_${c.admin.substringBefore(" · ")}"
-            if (seenCoord.add(coordKey) && seenNameAdmin.add(nameKey)) {
+            val nameKey = "${stripAdminSuffix(normalizeChinese(c.name))}_${c.admin.substringBefore(" · ")}"
+            if (seenNameAdmin.add(nameKey)) {
                 finalList.add(c)
-                if (finalList.size >= 12) break
+                if (finalList.size >= 15) break
             }
         }
         finalList
@@ -436,8 +456,34 @@ class OpenMeteoClient {
         return t
     }
 
+    private fun isFuzzySubsequence(needle: String, haystack: String): Boolean {
+        if (needle.length < 2 || haystack.isEmpty()) return false
+        var ni = 0
+        for (ch in haystack) {
+            if (ch == needle[ni]) {
+                ni++
+                if (ni == needle.length) return true
+            }
+        }
+        return false
+    }
+
+    private fun containsChinese(text: String): Boolean = text.any { it in '\u4e00'..'\u9fff' }
+
+    private fun formatDisplayCityName(raw: String): String {
+        val norm = normalizeChinese(raw).trim()
+        val suffixes = listOf("特别行政区", "自治区", "地区", "省", "市")
+        for (s in suffixes) {
+            if (norm.endsWith(s) && norm.length > s.length + 1) {
+                return norm.removeSuffix(s)
+            }
+        }
+        return norm
+    }
+
     private fun scoreCandidate(
         item: ScoredCity,
+        rawQuery: String,
         keywords: List<String>,
         lastKw: String,
         earlyKws: List<String>,
@@ -445,43 +491,65 @@ class OpenMeteoClient {
     ): Int {
         val city = item.city
         val nameNorm = stripAdminSuffix(normalizeChinese(city.name)).lowercase(Locale.ROOT)
+        val displayNorm = normalizeChinese(city.name).lowercase(Locale.ROOT)
         val adminNorm = normalizeChinese(city.admin).lowercase(Locale.ROOT)
-        val hay = "$nameNorm $adminNorm"
+        val idNorm = city.id.lowercase(Locale.ROOT).replace("_", " ")
+        val hay = "$nameNorm $displayNorm $adminNorm $idNorm"
+        val compactHay = "$nameNorm$adminNorm$idNorm".replace(Regex("[\\s·_]+"), "")
 
-        var matchedCount = 0
+        var exactMatched = 0
+        var fuzzyMatched = 0
         for (kw in keywords) {
-            if (hay.contains(kw.lowercase(Locale.ROOT))) {
-                matchedCount++
+            val k = kw.lowercase(Locale.ROOT)
+            when {
+                hay.contains(k) -> exactMatched++
+                isFuzzySubsequence(k, compactHay) -> fuzzyMatched++
             }
         }
-        if (matchedCount == 0) return 0
+        val rawCompact = rawQuery.lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+        val wholeFuzzy = exactMatched == 0 && fuzzyMatched == 0 && isFuzzySubsequence(rawCompact, compactHay)
+        if (exactMatched == 0 && fuzzyMatched == 0 && !wholeFuzzy) return 0
 
-        var score = matchedCount * 100
-        if (matchedCount == keywords.size) score += 220
+        var score = exactMatched * 110 + fuzzyMatched * 45 + if (wholeFuzzy) 35 else 0
+        if (exactMatched == keywords.size) score += 260
+        else if (exactMatched + fuzzyMatched == keywords.size) score += 90
 
         val lastLow = lastKw.lowercase(Locale.ROOT)
         if (lastLow.isNotEmpty()) {
             when {
-                nameNorm == lastLow -> score += 100
-                nameNorm.startsWith(lastLow) -> score += 65
-                nameNorm.contains(lastLow) -> score += 45
+                nameNorm == lastLow || displayNorm == lastLow -> score += 220
+                nameNorm.startsWith(lastLow) -> score += 120
+                nameNorm.contains(lastLow) -> score += 75
+                isFuzzySubsequence(lastLow, nameNorm) -> score += 35
             }
         }
 
         for (ek in earlyKws) {
             val eLow = ek.lowercase(Locale.ROOT)
-            if (adminNorm.contains(eLow)) score += 40
+            if (adminNorm.contains(eLow)) score += 55
             if (nameNorm == eLow) score += 80
         }
 
-        if (hasChinese && item.isChina) score += 30
+        // 中文搜索场景下，纯英文名候选大幅降权
+        if (hasChinese && !containsChinese(city.name)) {
+            score -= 220
+        }
+
+        if (hasChinese && item.isChina) score += 35
+        if (item.isAdminSeat) score += 45
+        if (item.isLocalCatalog) score += 30
         if (item.population > 0L) {
             score += (ln(item.population.toDouble()) * 2.0).roundToInt().coerceIn(0, 28)
         }
         return score
     }
 
-    private fun fetchOpenMeteoSearch(token: String, count: Int): List<ScoredCity> = runCatching {
+    private fun fetchOpenMeteoSearch(
+        token: String,
+        count: Int,
+        requireChineseInChina: Boolean,
+        allowRural: Boolean
+    ): List<ScoredCity> = runCatching {
         val encoded = URLEncoder.encode(token, "UTF-8")
         val url = "https://geocoding-api.open-meteo.com/v1/search?name=$encoded&count=$count&language=zh&format=json"
         val req = Request.Builder().url(url).build()
@@ -490,6 +558,7 @@ class OpenMeteoClient {
             val body = resp.body?.string() ?: return@runCatching emptyList()
             val results = json.parseToJsonElement(body).jsonObject["results"]?.jsonArray
                 ?: return@runCatching emptyList()
+            val ruralSuffixes = listOf("村", "庄", "屯", "湾", "沟", "坪", "窝")
             results.mapNotNull { elem ->
                 val o = elem.jsonObject
                 val rawName = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
@@ -501,25 +570,38 @@ class OpenMeteoClient {
                 val admin2 = normalizeChinese(o["admin2"]?.jsonPrimitive?.content?.trim().orEmpty())
                 val country = normalizeChinese(o["country"]?.jsonPrimitive?.content?.trim().orEmpty())
                 val countryCode = o["country_code"]?.jsonPrimitive?.content?.uppercase(Locale.ROOT).orEmpty()
+                val featureCode = o["feature_code"]?.jsonPrimitive?.content?.uppercase(Locale.ROOT).orEmpty()
                 val pop = o["population"]?.jsonPrimitive?.content?.toLongOrNull() ?: 0L
-                val cleanName = stripAdminSuffix(normalizeChinese(rawName))
+                val isChina = countryCode == "CN" || country == "中国"
+                val isAdminSeat = featureCode in setOf("PPLC", "PPLA", "PPLA2", "PPLA3")
+
+                val displayName = formatDisplayCityName(rawName)
+                // 过滤国内无中文名的小村落（如 Open-Meteo 返回的 "Henan" / "Nanyang" 村落噪声）
+                if (requireChineseInChina && isChina && !containsChinese(displayName) && !isAdminSeat && pop < 100_000L) {
+                    return@mapNotNull null
+                }
+                if (!allowRural && !isAdminSeat && pop < 10_000L && ruralSuffixes.any { displayName.endsWith(it) }) {
+                    return@mapNotNull null
+                }
+
                 val admin = listOf(admin1, admin2, country)
-                    .map { stripAdminSuffix(it) }
-                    .filter { it.isNotBlank() && it != cleanName && it != rawName }
+                    .map { formatDisplayCityName(it) }
+                    .filter { it.isNotBlank() && it != displayName && it != rawName }
                     .distinct()
                     .take(2)
                     .joinToString(" · ")
                 ScoredCity(
                     city = CityLocation(
                         id = "geo_$id",
-                        name = cleanName,
+                        name = displayName,
                         admin = admin,
                         latitude = lat,
                         longitude = lon,
                         isCurrentGps = false
                     ),
                     population = pop,
-                    isChina = countryCode == "CN" || country == "中国"
+                    isChina = isChina,
+                    isAdminSeat = isAdminSeat
                 )
             }
         }
@@ -528,7 +610,8 @@ class OpenMeteoClient {
     private fun fetchNominatimSearch(
         query: String,
         limit: Int,
-        restrictChina: Boolean
+        restrictChina: Boolean,
+        requireChineseInChina: Boolean
     ): List<ScoredCity> = runCatching {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val ccParam = if (restrictChina) "&countrycodes=cn" else ""
@@ -542,8 +625,12 @@ class OpenMeteoClient {
             if (!resp.isSuccessful) return@runCatching emptyList()
             val body = resp.body?.string() ?: return@runCatching emptyList()
             val arr = json.parseToJsonElement(body).jsonArray
+            val allowedClasses = setOf("boundary", "place")
             arr.mapNotNull { elem ->
                 val o = elem.jsonObject
+                val cls = o["class"]?.jsonPrimitive?.content?.lowercase(Locale.ROOT).orEmpty()
+                if (cls.isNotEmpty() && cls !in allowedClasses) return@mapNotNull null
+
                 val lat = o["lat"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
                 val lon = o["lon"]?.jsonPrimitive?.content?.toDoubleOrNull() ?: return@mapNotNull null
                 val rawName = o["name"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() }
@@ -554,23 +641,30 @@ class OpenMeteoClient {
                 val city = normalizeChinese(addr?.get("city")?.jsonPrimitive?.content?.trim().orEmpty())
                 val countryCode = addr?.get("country_code")?.jsonPrimitive?.content?.uppercase(Locale.ROOT).orEmpty()
                 val importance = o["importance"]?.jsonPrimitive?.doubleOrNull ?: 0.0
-                val cleanName = stripAdminSuffix(normalizeChinese(rawName))
+                val isChina = countryCode == "CN"
+
+                val displayName = formatDisplayCityName(rawName)
+                if (requireChineseInChina && isChina && !containsChinese(displayName)) {
+                    return@mapNotNull null
+                }
+
                 val admin = listOf(state, city)
-                    .map { stripAdminSuffix(it) }
-                    .filter { it.isNotBlank() && it != cleanName && it != rawName }
+                    .map { formatDisplayCityName(it) }
+                    .filter { it.isNotBlank() && it != displayName && it != rawName }
                     .distinct()
                     .joinToString(" · ")
                 ScoredCity(
                     city = CityLocation(
                         id = "nom_${(lat * 1000).roundToInt()}_${(lon * 1000).roundToInt()}",
-                        name = cleanName,
+                        name = displayName,
                         admin = admin,
                         latitude = lat,
                         longitude = lon,
                         isCurrentGps = false
                     ),
                     population = (importance * 1_000_000.0).toLong().coerceAtLeast(0L),
-                    isChina = countryCode == "CN"
+                    isChina = isChina,
+                    isAdminSeat = cls == "boundary" || importance >= 0.45
                 )
             }
         }

@@ -30,8 +30,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -59,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.wear.compose.foundation.lazy.TransformingLazyColumn
+import androidx.wear.compose.foundation.lazy.TransformingLazyColumnItemScope
 import androidx.wear.compose.foundation.lazy.rememberTransformingLazyColumnState
 import androidx.wear.compose.material3.Button
 import androidx.wear.compose.material3.ButtonDefaults
@@ -71,6 +75,7 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.ScreenScaffold
 import androidx.wear.compose.material3.SurfaceTransformation
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.TransformationSpec
 import androidx.wear.compose.material3.lazy.rememberTransformationSpec
 import androidx.wear.compose.material3.lazy.transformedHeight
 import com.ys.weather.engine.AstronomyEngine
@@ -219,7 +224,9 @@ fun MainWeatherScreen(
 
                     item(key = "hourly_chart") {
                         WeatherGlassPanel(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wearGlassTransform(this, transformationSpec),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             InteractiveHourlyCurveContent(hourly = hourly)
@@ -246,7 +253,9 @@ fun MainWeatherScreen(
 
                     item(key = "daily_unified_card") {
                         WeatherGlassPanel(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wearGlassTransform(this, transformationSpec),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp)
                         ) {
                             daily.forEachIndexed { index, day ->
@@ -297,7 +306,9 @@ fun MainWeatherScreen(
 
                     item(key = "astro_card") {
                         WeatherGlassPanel(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wearGlassTransform(this, transformationSpec),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp)
                         ) {
                             AstronomyCardContent(
@@ -337,7 +348,9 @@ fun MainWeatherScreen(
                             windowText = astro?.let {
                                 "${AstronomyEngine.formatMinute(it.goldenHourStartMinute)}–${AstronomyEngine.formatMinute(it.sunsetMinute)}"
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .wearGlassTransform(this, transformationSpec)
                         )
                     }
                 }
@@ -348,14 +361,18 @@ fun MainWeatherScreen(
                         barometer = barometer,
                         fallbackPressureHpa = current?.pressureHpa,
                         surfacePressureHpa = current?.surfacePressureHpa,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wearGlassTransform(this, transformationSpec)
                     )
                 }
 
                 // 6.3 空气质量 & 紫外线
                 item(key = "aqi_uv") {
                     WeatherGlassPanel(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wearGlassTransform(this, transformationSpec),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         val aqiColor = when {
@@ -403,7 +420,9 @@ fun MainWeatherScreen(
                 // 6.4 湿度露点 & 能见度降水
                 item(key = "humidity_vis") {
                     WeatherGlassPanel(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wearGlassTransform(this, transformationSpec),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -439,7 +458,9 @@ fun MainWeatherScreen(
                 // 6.5 风向罗盘 & 阵风
                 item(key = "wind") {
                     WeatherGlassPanel(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .wearGlassTransform(this, transformationSpec),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                     ) {
                         Row(
@@ -517,34 +538,42 @@ private fun NoCityWelcomeScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 32.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(top = 34.dp, bottom = 30.dp, start = 20.dp, end = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         WeatherIcon(
             category = WeatherCategory.PARTLY_CLOUDY,
             isDay = true,
-            size = 44.dp,
+            size = 34.dp,
             animated = true
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = "云晴天气",
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = atmosphere.onSurface
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            text = errorHint ?: "首次使用请定位或添加城市",
-            fontSize = 11.sp,
-            color = atmosphere.onSurfaceVariant,
-            textAlign = TextAlign.Center
+            text = "云晴天气",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = atmosphere.onSurface
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = errorHint ?: "首次使用请定位或添加城市",
+            fontSize = 10.sp,
+            lineHeight = 13.sp,
+            color = atmosphere.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.fillMaxWidth(0.92f)
+        )
+        Spacer(Modifier.height(8.dp))
         Button(
             onClick = onLocateCurrent,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth(0.88f)
+                .height(38.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
             colors = ButtonDefaults.buttonColors(
                 containerColor = atmosphere.primaryAccent,
                 contentColor = Color(0xFF0A1D36)
@@ -557,31 +586,47 @@ private fun NoCityWelcomeScreen(
             ) {
                 if (isLocating) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(13.dp),
+                        modifier = Modifier.size(12.dp),
                         strokeWidth = 1.8.dp
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text("正在定位…", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(5.dp))
+                    Text("正在定位…", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 } else {
-                    Text("◎ 定位当前城市", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Text("◎ 定位当前城市", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         FilledTonalButton(
             onClick = onOpenCityManage,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth(0.76f)
+                .height(35.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
             colors = ButtonDefaults.filledTonalButtonColors(
                 containerColor = atmosphere.cardContainerElevated,
                 contentColor = atmosphere.onSurface
             )
         ) {
             Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Text("手动搜索城市", fontSize = 12.sp)
+                Text("手动搜索城市", fontSize = 11.5.sp)
             }
         }
     }
 }
+
+private fun Modifier.wearGlassTransform(
+    scope: TransformingLazyColumnItemScope,
+    spec: TransformationSpec
+): Modifier = this
+    .transformedHeight(scope, spec)
+    .graphicsLayer {
+        with(scope) {
+            with(spec) {
+                applyContainerTransformation(scrollProgress)
+            }
+        }
+    }
 
 @Composable
 private fun WeatherGlassPanel(

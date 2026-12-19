@@ -181,8 +181,13 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         viewModelScope.launch {
-            val persistedCity = repository.cache.getPersistedSelectedCity()
+            val rawPersisted = repository.cache.getPersistedSelectedCity()
+            val persistedCity = rawPersisted?.let { sanitizeCorruptedGeoCity(it) }
             if (persistedCity != null) {
+                if (persistedCity != rawPersisted && rawPersisted != null) {
+                    repository.cache.removeCity(rawPersisted.id)
+                    repository.cache.addOrUpdateCity(persistedCity, select = true)
+                }
                 val cached = repository.loadOffline(persistedCity.id)
                 _baseState.update {
                     it.copy(
@@ -354,5 +359,20 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     fun clearSearch() {
         searchJob?.cancel()
         _baseState.update { it.copy(searchQuery = "", searchResults = emptyList(), isSearching = false) }
+    }
+
+    private fun sanitizeCorruptedGeoCity(city: CityLocation): CityLocation {
+        val nameIsAscii = city.name.isNotBlank() && city.name.all { it.code < 128 }
+        val adminHasChinese = city.admin.any { it in '\u4e00'..'\u9fff' }
+        if (city.id.startsWith("geo_") && nameIsAscii && adminHasChinese) {
+            val parts = city.admin.split("·").map { it.trim() }.filter { it.isNotBlank() }
+            if (parts.size >= 2) {
+                return city.copy(
+                    name = parts.last(),
+                    admin = parts.first()
+                )
+            }
+        }
+        return city
     }
 }
